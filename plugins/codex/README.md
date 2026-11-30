@@ -2,7 +2,7 @@
 
 Automatic Gate and Router connect to **ordinary native Codex** after the plugin starts. The plugin supplies hooks, an MCP server and an authenticated local connection. Your login, permissions, terminal and official execution engine stay in Codex.
 
-Requires **Node 22.15+**. Automatic connection was tested with **Codex CLI 0.163.0**. The optional managed terminal connection was also tested on 0.158.0. An already open session retains its loaded inference endpoint until a new host loads the automatic settings. Local Codex app/IDE sessions must use this Codex home and support the same native plugin, hook and provider APIs; a remote managed coding session is a separate host.
+Requires **Node 22.15+**. Automatic connection was tested with **Codex CLI 0.172.0**. The optional managed terminal connection was also tested on 0.158.0. An already open session retains its loaded inference endpoint until a new host loads the automatic settings. Local Codex app/IDE sessions must use this Codex home and support the same native plugin, hook and provider APIs; a remote managed coding session is a separate host.
 
 ## Install
 
@@ -117,10 +117,11 @@ Known native command failures are included as closed continuation metadata; a co
 
 An actual OAuth/Jev development comparison of three coding episodes, five turns each, observed 1,413,312 OFF versus 1,117,885 ON raw Codex tokens (20.90% lower), with all 18 quality check groups passing and all six cells included. One episode increased 4.76%. This reused development corpus does not establish savings for every workload or actual included-plan allowance reduction. External Jev consumption is separate; this Router-only result is not a Compact saving. See [#300](https://github.com/MongLong0214/jev-gate/issues/300) for the complete comparisons and limits.
 
-Observed in Codex CLI 0.159.2 on 2026-09-30:
+Observed in Codex CLI 0.172.0 on 2026-11-30:
 
 | Native model | Supported routing efforts |
 | --- | --- |
+| `gpt-6.2-sol`, `gpt-6.2-astra`, `gpt-6.1-terra` | low, medium, high, xhigh, max, ultra |
 | `gpt-6.1-sol`, `gpt-6-astra`, `gpt-6-sol` | low, medium, high, xhigh, max, ultra |
 | `gpt-6-luna` | low, medium, high, xhigh, max |
 | `gpt-5.6-terra`, `gpt-5.6-sol` | low, medium, high, xhigh, max, ultra |
@@ -149,7 +150,7 @@ Native ChatGPT requests follow the official App Server's workspace backend and r
 | `JEV_CODEX_CONFIG` | Absolute Codex policy JSON path |
 | `JEV_CODEX_AUTO_CONNECT=0` | Start without automatic endpoint integration |
 | `JEV_CODEX_ENABLED=0` | Disable hooks and connected automatic policies |
-| `JEV_CODEX_TRACE_DIR` | Absolute recording directory; overrides `JEV_GATE_TRACE_DIR` |
+| `JEV_CODEX_TRACE_DIR` | Absolute recording directory. Claude's `JEV_GATE_TRACE_DIR` does not move Codex records |
 | `JEV_DASHBOARD_NO_OPEN=1` | Suppress the automatic dashboard for unattended runs; manual dashboard prints its URL without opening a browser |
 | `JEV_CODEX_UPSTREAM` | Owner-selected OpenAI-compatible Responses base URL; HTTPS or loopback HTTP only |
 

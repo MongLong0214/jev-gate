@@ -47,6 +47,9 @@ const SWITCHES = ([
 ] as const).map(([from, to]) => ({ from, to }));
 
 const TEXT = 'Rename the helper parseRow to parseRecord in src/rows.ts and update its two callers.';
+// A 5-minute write: from a warm Sonnet a cold Haiku repays its write by the next request's cheaper read only at that
+// rate, since no output saving is counted (src/route-cost.ts); at the 1-hour rate it holds.
+const FIVE_MINUTE = { cache_creation: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 } };
 const step = (over: Partial<TurnStepEvent> = {}): TurnStepEvent => ({ turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'high', ...over });
 
 const settle = () => new Promise((r) => setTimeout(r, 0));
@@ -61,15 +64,15 @@ describe('root window compatibility at the current request', () => {
     // A complete current-request bound and compatible transform are synthetic capabilities, not Claude host evidence.
     f.engine.currentContextBound = async (turnId, index) => ({ turnId, index, inputUpperBound: 20_000, compatible: true });
     f.engine.currentEffort = async () => undefined;
-    await warmRoot(router, f, 'claude-sonnet-5-5', 'high');
-    const counts = { input_tokens: 900, output_tokens: 50, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 1000 };
+    await warmRoot(router, f, 'claude-sonnet-5-5', 'high', FIVE_MINUTE);
+    const counts = { input_tokens: 900, output_tokens: 50, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 1000, ...FIVE_MINUTE };
     const echoed: string[] = [];
     for (phase = 0; phase < 3; phase++) {
       const turnId = `turn-${phase}`;
       const model = phase === 0 || mode.endsWith('default') ? 'claude-opus-5-5' : echoed[phase - 1]!;
       const e = { turnId, index: 0, model, effort: phase === 0 || mode.endsWith('default') ? 'high' as const : 'low' as const };
       router.turnStart({ turnId, text: phase === 0 ? 'Find the exact helper file.' : phase === 1 ? 'Find the exact caller file.' : 'Continue: diagnose the concurrency failure and fix it without changing the API.' });
-      // From the person's warm Sonnet, a cold Haiku repays its cache write within a turn's requests (#271).
+      // From the person's warm Sonnet, a cold Haiku repays its 5-minute cache write within a turn's requests (#271).
       const expected = { ...e, model: targets[phase]!, effort: phase < 2 ? 'low' : 'high' };
       echoed.push(expected.model);
       const first = streamNext<TurnStepEvent>(undefined, counts);
@@ -1813,7 +1816,7 @@ describe('root effort and the prompt cache', () => {
     f.engine.currentContextBound = async (turnId, index) => ({ turnId, index, inputUpperBound: 20_000, compatible: true });
     f.engine.currentEffort = async () => undefined;
     f.engine.cacheCapability = async () => ({ host: '2.1.293', connection: 'api-key', excluded: false, hipaa: false });
-    await warmRoot(router, f, 'claude-sonnet-5-5', 'high');
+    await warmRoot(router, f, 'claude-sonnet-5-5', 'high', FIVE_MINUTE);
     const turn = async (turnId: string, steps: number) => {
       router.turnStart({ turnId, text: 'Find the exact helper file.' });
       const n = streamNext<TurnStepEvent>(undefined, { input_tokens: 900, output_tokens: 50, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 1000 });
@@ -1842,7 +1845,7 @@ describe('root effort and the prompt cache', () => {
       f.engine.currentContextBound = async (turnId, index) => ({ turnId, index, inputUpperBound: 20_000, compatible: true });
       f.engine.currentEffort = async () => undefined;
       if (capable) f.engine.cacheCapability = async () => CAPABLE;
-      await warmRoot(router, f, 'claude-sonnet-5-5', 'high');
+      await warmRoot(router, f, 'claude-sonnet-5-5', 'high', FIVE_MINUTE);
       router.turnStart({ turnId: 'long', text: 'Find the exact helper file.' });
       const n = streamNext<TurnStepEvent>(undefined, { input_tokens: 900, output_tokens: 50, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 1000 });
       for (let index = 0; index < 7; index++) await drain(router.turnStep(f.engine, { turnId: 'long', index, model: 'claude-sonnet-5-5', effort: 'high' }, n.next));
@@ -1860,7 +1863,7 @@ describe('root effort and the prompt cache', () => {
       f.engine.currentContextBound = async (turnId, index) => ({ turnId, index, inputUpperBound: 20_000, compatible: true });
       f.engine.currentEffort = async () => undefined;
       f.engine.cacheCapability = async () => CAPABLE;
-      await warmRoot(router, f, 'claude-sonnet-5-5', 'high');
+      await warmRoot(router, f, 'claude-sonnet-5-5', 'high', FIVE_MINUTE);
       router.turnStart({ turnId: 'early', text: 'Find the exact helper file.' });
       const n = streamNext<TurnStepEvent>(undefined, { input_tokens: 900, output_tokens: 50, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 1000 });
       // The allowlist loses Haiku between the decision and the first request.
@@ -2002,7 +2005,7 @@ describe('root effort and the prompt cache', () => {
     f.engine.currentContextBound = async (turnId, index) => ({ turnId, index, inputUpperBound: 20_000, compatible: true });
     f.engine.currentEffort = async () => undefined;
     f.engine.cacheCapability = async () => ({ host: '2.1.293', connection: 'api-key', excluded: false, hipaa: false });
-    await warmRoot(router, f, 'claude-sonnet-5-5', 'high');
+    await warmRoot(router, f, 'claude-sonnet-5-5', 'high', FIVE_MINUTE);
     router.turnStart({ turnId: 'long', text: 'Find the exact helper file.' });
     const n = streamNext<TurnStepEvent>(undefined, { input_tokens: 900, output_tokens: 50, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 1000 });
     for (let index = 0; index < 9; index++) await drain(router.turnStep(f.engine, { turnId: 'long', index, model: 'claude-sonnet-5-5', effort: 'high', messageCount: index < 7 ? 20 + index : 4 + index }, n.next));

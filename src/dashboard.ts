@@ -53,7 +53,7 @@ export const dashboardSources = (env: Env, host?: Host): DashboardSources => {
     return env[key] || (setting && 'value' in setting ? setting.value : undefined);
   };
   const claude = configured('JEV_GATE_TRACE_DIR') || claudeTraceDir(env);
-  const codex = codexTraceDir({ ...env, JEV_GATE_TRACE_DIR: undefined });
+  const codex = codexTraceDir(env);
   return { env, ...(host ? { host } : {}), traceDir: null,
     traceDirs: [{ host: 'claude' as const, dir: claude }, { host: 'codex' as const, dir: codex }].filter(source => !host || source.host === host) };
 };

@@ -85,7 +85,7 @@ export const codexDoctor = async (root: string, env: NodeJS.ProcessEnv, cwd: str
   diagnosis.group('credentials');
   if (invalidKey) say('fail', 'Jev API key override has an invalid format (value hidden)', 'Correct or remove the explicit key override; it takes precedence over the private credential store.');
   say(env['TYPESAFE_API_KEY'] ? 'ok' : 'warn', `Jev API key: ${env['TYPESAFE_API_KEY'] ? 'present (format checked; API authentication not probed)' : 'absent or invalid; Jev policies preserve native behavior'}`);
-  say('info', 'Native Codex authentication and hook trust: unverified by doctor; no credentials are printed or changed.');
+  say('info', 'Native Codex authentication: unverified by doctor; no credentials are printed or changed.');
   diagnosis.group('activity');
   try {
     const connection = await connectionDiagnostic(env);
@@ -101,6 +101,14 @@ export const codexDoctor = async (root: string, env: NodeJS.ProcessEnv, cwd: str
   const release = options.checkUpdate ? await checkRelease() : unknownRelease();
   const update = versionDiagnostic(root, 'codex', release); say(update.level, update.message);
   const inventory = await codexModelInventory(env, cwd);
+  diagnosis.group('host');
+  // Codex stops running a plugin's hooks when their content changes, which every plugin update does, until /hooks approves them again.
+  const installed = (inventory.hooks ?? []).filter(h => obj(h) && h['source'] === 'plugin' && String(h['pluginId']).startsWith('jev-gate@') && h['enabled'] === true);
+  const pending = installed.filter(h => !['trusted', 'managed'].includes(String(h['trustStatus'])));
+  if (env['JEV_CODEX_ENABLED'] === '0') say('info', 'Codex hook trust: not checked; hooks are disabled by JEV_CODEX_ENABLED=0');
+  else if (!installed.length) say('warn', `Codex hook trust: unverified; ${inventory.hooks ? 'native hooks/list shows no enabled Jev Gate plugin hook in this Codex home' : 'native hooks/list was not read'}`, 'Install and enable Jev Gate in Codex /plugins, then approve its hooks in /hooks.');
+  else if (pending.length) say('fail', `Codex hook trust: ${pending.length} of ${installed.length} installed Jev Gate hooks are not approved (${[...new Set(pending.map(h => String(h['trustStatus'])))].join(', ')}); Codex does not run them, so no policy applies and nothing is recorded`, 'Open /hooks in Codex, approve the Jev Gate hooks, then start a new session. Codex asks again after every plugin update.');
+  else say('ok', `Codex hook trust: ${installed.length} installed Jev Gate hooks approved`);
   let compatibility: import('../doctor-models.js').ModelCompatibility[] = [];
   try { compatibility = codexCompatibility(inventory, env); diagnosis.checks.push(...compatibilityChecks(compatibility)); } catch { diagnosis.group('models'); say('fail', 'Cannot check model/effort mappings because the Codex policy is invalid'); }
   if (!inventory.complete) { diagnosis.group('models'); say('warn', `Native model/list is incomplete or unavailable (${inventory.error ?? 'unknown'}); absent models and account execution remain unverified`); }

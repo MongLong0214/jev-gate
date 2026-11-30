@@ -46,6 +46,8 @@ interface WorkerDispatch {
   /** Definite pre-send evidence; a native terminal turn has none. */
   failure?: CodexFailure; unconfirmed?: string;
   pendingReason?: string;
+  /** The last collection read this worker's own turn as in progress. */
+  running?: boolean;
 }
 interface InferenceRoute {
   index: number; model: string; effort: string | null; patch: PairPatch;
@@ -774,9 +776,11 @@ export class CodexPolicy {
     return { 'hooks.state': { ...inherited, ...state } };
   }
   private async agent(p: Obj): Promise<string> {
-    const session = this.sessions.get(String(p['threadId'])); const original = obj(p['arguments']);
+    const session = this.sessions.get(String(p['threadId'])); const given = obj(p['arguments']);
+    // The guidance names the profile in full; a root that drops the plugin prefix means the same profile.
+    const original = given && typeof given['subagent_type'] === 'string' && this.profiles[`jev-gate:${given['subagent_type']}`] ? { ...given, subagent_type: `jev-gate:${given['subagent_type']}` } : given;
     if (session && !session.role && original && (original['action'] === 'status' || original['action'] === 'cancel')) {
-      if (Object.keys(original).some(k => !['action', 'agent_id'].includes(k)) || typeof original['agent_id'] !== 'string') return 'Invalid background operation.';
+      if (Object.keys(original).some(k => !['action', 'agent_id'].includes(k)) || typeof original['agent_id'] !== 'string') return 'Invalid background operation: status and cancel take only action and agent_id.';
       const id = original['agent_id']; const worker = this.sessions.get(id);
       const result = this.backgroundResults.get(id);
       if (!worker?.dispatch || worker.parent !== session.id) {
@@ -786,7 +790,10 @@ export class CodexPolicy {
       }
       if (original['action'] === 'cancel') { this.interruptWorker(worker); return 'Cancellation requested. Acceptance and release still require an observed terminal event.'; }
       if (!worker.dispatch.ended) await this.collectWorkerTurn(worker, 1000);
-      return worker.dispatch.ended ? this.settleWorker(worker) : `${worker.dispatch.unconfirmed ?? 'Worker execution is unconfirmed: no native terminal result or acceptance has been observed. Collection failure does not establish execution failure. Answer the user here; do not duplicate its work.'} Reservation ${worker.id}: ${worker.dispatch.pendingReason ?? 'terminal_not_observed'}.`;
+      if (worker.dispatch.ended) return this.settleWorker(worker);
+      // The native turn was read and is in progress: the worker is running, which is not a collection failure.
+      if (!worker.dispatch.unconfirmed && worker.dispatch.pendingReason === 'terminal_not_observed' && worker.dispatch.running) return `Worker is still running: its native turn has not ended, so there is no result yet. This is not a failure. Do not duplicate its work; collect the result again with jev_agent action=status and agent_id=${worker.id}. Reservation ${worker.id}: terminal_not_observed.`;
+      return `${worker.dispatch.unconfirmed ?? 'Worker execution is unconfirmed: no native terminal result or acceptance has been observed. Collection failure does not establish execution failure. Answer the user here; do not duplicate its work.'} Reservation ${worker.id}: ${worker.dispatch.pendingReason ?? 'terminal_not_observed'}.`;
     }
     if (!session || session.role || session.eligible === false || this.env['JEV_CODEX_ENABLED'] === '0' || !session.prompt || !session.controller || session.controller.signal.aborted || !original) return 'No active root Jev job.';
     if (typeof original['subagent_type'] !== 'string' || !this.profiles[original['subagent_type']] || typeof original['prompt'] !== 'string' || original['run_in_background'] !== undefined && typeof original['run_in_background'] !== 'boolean' || Object.keys(original).some(k => !['subagent_type', 'prompt', 'description', 'model', 'run_in_background'].includes(k))) return `Invalid owned Agent input. Pass subagent_type (one of ${Object.keys(this.profiles).join(', ')}) and prompt (the task); optional: description, model, run_in_background. action is only status|cancel with agent_id.`;
@@ -959,7 +966,7 @@ export class CodexPolicy {
       if (d.ended) return;
       const thread = obj(read['thread']); const turns = thread?.['turns'];
       const turn = thread?.['id'] === worker.id && Array.isArray(turns) ? turns.map(obj).find(t => t?.['id'] === worker.turn && ['completed', 'interrupted', 'failed'].includes(String(t['status']))) : null;
-      if (!turn) { d.pendingReason = 'terminal_not_observed'; return; }
+      if (!turn) { d.pendingReason = 'terminal_not_observed'; d.running = thread?.['id'] === worker.id && Array.isArray(turns) && turns.map(obj).some(t => t?.['id'] === worker.turn && t['status'] === 'inProgress'); return; }
       if (Array.isArray(turn['items'])) for (const item of turn['items']) this.notification({ method: 'item/completed', params: { threadId: worker.id, turnId: worker.turn, item } });
       delete d.pendingReason;
       this.notification({ method: 'turn/completed', params: { threadId: worker.id, turn } });

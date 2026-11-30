@@ -79,10 +79,11 @@ describe('observed usage and cost', () => {
   it('lets the switch guard decide with the transcript TTL, instead of an unknown expiry or write price range', () => {
     const observed = (ttlMs: number | null) => {
       const cache = new ModelCache();
-      cache.observe({ model: 'claude-opus-5-5', epoch: 'one', at: 0, ttlMs, ttlBoundsMs: [300_000, 3_600_000], input: 0, read: 49_000, write: 1000, output: 8000 });
+      cache.observe({ model: 'claude-sonnet-5-5', epoch: 'one', at: 0, ttlMs, ttlBoundsMs: [300_000, 3_600_000], input: 0, read: 49_000, write: 1000, output: 8000 });
       return cache;
     };
-    const cost = (ttl: number | null, now = 1000) => routeCost('claude', 'claude-opus-5-5', 'claude-sonnet-5-5', observed(ttl), 'one', now, 1, TURN_HORIZON);
+    // Haiku's 5-minute write and its cheaper next read repay Sonnet's read; its 1-hour write does not.
+    const cost = (ttl: number | null, now = 1000) => routeCost('claude', 'claude-sonnet-5-5', 'claude-haiku-5-5', observed(ttl), 'one', now, 1, TURN_HORIZON);
     expect(cost(null)).toMatchObject({ hold: true, reason: 'cost_hold' });
     expect(cost(300_000)).toMatchObject({ hold: false, reason: 'cost_allows' });
     expect(cost(null, 600_000)).toMatchObject({ hold: true, reason: 'cost_unknown_hold' });
@@ -121,16 +122,21 @@ describe('observed usage and cost', () => {
     o.observe({ model: 'claude-opus-5-5', at: 0, epoch: 'e', ttlMs: 3_600_000, read: 148_000, write: 1000, input: 1000, output: 1500 });
     expect(routeCost('claude', 'claude-opus-5-5', 'claude-haiku-5-5', o, 'e', 1000, 10)).toMatchObject({ hold: true, reason: 'cost_hold', scope: 'next_request_scenario',
       output_basis: 'scenario_zero_to_previous_output', inputs: { outputRange: [0, 1500] } });
-    // The hold is judged over the fewest requests a switch serves (STRETCH_FEWEST): a 1.5k output does not repay
-    // Haiku's write within 2, a 4k one does; the most a switch serves still bounds the saving.
+    // The hold is judged over the fewest requests a switch serves (STRETCH_FEWEST), and the latest output does not
+    // predict the next ones: no output saving repays Haiku's write above its 100k band edge, however large the last one.
     expect(routeCost('claude', 'claude-opus-5-5', 'claude-haiku-5-5', o, 'e', 1000, 10, TURN_HORIZON)).toMatchObject({ hold: true, reason: 'cost_hold', scope: 'turn_horizon', horizon: 5,
-      output_basis: 'previous_output', inputs: { outputRange: [1500, 1500], horizon: [STRETCH_FEWEST, 5] } });
+      output_basis: 'scenario_zero_to_previous_output', inputs: { outputRange: [0, 1500], horizon: [STRETCH_FEWEST, 5] } });
     const long = new ModelCache();
-    long.observe({ model: 'claude-opus-5-5', at: 0, epoch: 'e', ttlMs: 3_600_000, read: 148_000, write: 1000, input: 1000, output: 4000 });
-    expect(routeCost('claude', 'claude-opus-5-5', 'claude-haiku-5-5', long, 'e', 1000, 10, TURN_HORIZON)).toMatchObject({ hold: false, reason: 'cost_allows' });
-    // Sonnet's write is half Opus's, its read half too: at 150k it repays only after about 20 requests.
+    long.observe({ model: 'claude-opus-5-5', at: 0, epoch: 'e', ttlMs: 3_600_000, read: 148_000, write: 1000, input: 1000, output: 40_000 });
+    expect(routeCost('claude', 'claude-opus-5-5', 'claude-haiku-5-5', long, 'e', 1000, 10, TURN_HORIZON)).toMatchObject({ hold: true, reason: 'cost_hold' });
+    // Below it Haiku writes at Opus's read rate, so reading the prefix cheaper on the next request repays the switch.
+    const short = new ModelCache();
+    short.observe({ model: 'claude-opus-5-5', at: 0, epoch: 'e', ttlMs: 3_600_000, read: 90_000, write: 1000, input: 1000, output: 1500 });
+    expect(routeCost('claude', 'claude-opus-5-5', 'claude-haiku-5-5', short, 'e', 1000, 10, TURN_HORIZON)).toMatchObject({ hold: false, reason: 'cost_allows' });
+    // Sonnet's write is half Opus's, its read half too: at 150k, with no output saving counted, its reads repay it only
+    // after about 40 requests.
     expect(routeCost('claude', 'claude-opus-5-5', 'claude-sonnet-5-5', o, 'e', 1000, 10, TURN_HORIZON)).toMatchObject({ hold: true, reason: 'cost_hold' });
-    expect(switchCost({ ...routeCost('claude', 'claude-opus-5-5', 'claude-sonnet-5-5', o, 'e', 1000, 10, 25)!.inputs, horizon: 25 })).toMatchObject({ hold: false });
+    expect(switchCost({ ...routeCost('claude', 'claude-opus-5-5', 'claude-sonnet-5-5', o, 'e', 1000, 10, 40)!.inputs, horizon: 40 })).toMatchObject({ hold: false });
     // Codex keeps the one-request price: a warm sol move to luna with output it may not repeat stays held (#271).
     const x = new ModelCache();
     x.observe({ model: 'gpt-6.1-sol', at: 0, epoch: 'e', ttlMs: 1_800_000, read: 97_000, write: 1000, input: 1000, output: 1000 });

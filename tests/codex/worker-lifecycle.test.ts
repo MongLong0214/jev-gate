@@ -279,7 +279,10 @@ describe('Codex status collection and deny tracing (#293)', () => {
   it('retains an unobserved worker reservation without denying native tools', async () => {
     const f = await setup('normal'); await f.launch(true);
     f.collect({ id: 'turn-w', status: 'inProgress', items: [] });
-    expect(await f.status('running')).toContain('terminal_not_observed');
+    await f.rpc.onRequest({ id: 'extra', method: 'item/tool/call', params: { threadId: 'parent', callId: 'extra', tool: 'jev_agent', arguments: { action: 'status', agent_id: 'worker', threadId: 'ignored' } } });
+    expect(JSON.stringify(f.sent.find(m => m['id'] === 'extra'))).toContain('status and cancel take only action and agent_id');
+    const running = await f.status('running');
+    expect(running).toContain('terminal_not_observed'); expect(running).toContain('Worker is still running'); expect(running).not.toContain('unconfirmed');
     for (let i = 0; i < 2; i++) {
       const output = JSON.stringify(await write(f));
       expect(output).toBe('{}');
@@ -289,10 +292,20 @@ describe('Codex status collection and deny tracing (#293)', () => {
     const rows = f.traces('dispatch_denied'); expect(rows).toHaveLength(0);
     expect(JSON.stringify(rows)).not.toContain('PRIVATE_CONTENT');
   });
+  it('dispatches a profile the root named without the plugin prefix (Codex 0.172.0 roots do)', async () => {
+    const f = await setup('normal');
+    await f.rpc.onRequest({ id: 'call', method: 'item/tool/call', params: { threadId: 'parent', callId: 'dispatch', tool: 'jev_agent', arguments: { run_in_background: true, subagent_type: 'worker', prompt: 'Investigate and return a result' } } });
+    expect(JSON.stringify(f.returned())).not.toContain('Invalid owned Agent input');
+    expect(f.started()).toBe(true); expect(f.job().current.active['dispatch']).toBeDefined();
+    const g = await setup('normal');
+    await g.rpc.onRequest({ id: 'call', method: 'item/tool/call', params: { threadId: 'parent', callId: 'dispatch', tool: 'jev_agent', arguments: { run_in_background: true, subagent_type: 'worker-unknown', prompt: 'Investigate and return a result' } } });
+    expect(JSON.stringify(g.returned())).toContain('Invalid owned Agent input'); expect(g.started()).toBe(false);
+  });
   it('does not accept a different turn or release the reservation after collection fails', async () => {
     const f = await setup('normal'); await f.launch(true);
     f.collect({ id: 'another-turn', status: 'completed', items: [] });
-    expect(await f.status('wrong-turn')).toContain('terminal_not_observed');
+    const wrong = await f.status('wrong-turn');
+    expect(wrong).toContain('terminal_not_observed'); expect(wrong).toContain('Worker execution is unconfirmed'); expect(wrong).not.toContain('still running');
     expect(await write(f)).toEqual({});
     vi.spyOn(f.rpc, 'request').mockRejectedValueOnce(new Error('PRIVATE_EXCEPTION'));
     expect(await f.status('failed-read')).toContain('collection_exception');
