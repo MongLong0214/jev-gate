@@ -1,0 +1,843 @@
+{
+  "scope": "Predeclared paired OFF/ON observation of the plugin as installed on one machine, both hosts, 2026-11-30. One deep session per cell: an un-routed priming turn (four embedded source files; about 76K input tokens on Codex and 92K on Claude Code, host prompt included) followed by three frozen fixture tasks. Two pairs per host, arm order off,on,on,off. No cell was dropped, retried or replaced. Development fixtures (frozen 2026-10-28), not held-out; n=2 pairs per host is a direction, not a size. No cell reaches a host compaction, so Compact is installed but not exercised by these cells.",
+  "primary_metric": "Sum over the three task turns. Codex: standard credits at CODEX_CREDIT_RATES of src/codex/route-cost.ts (not an observed quota delta, not API USD). Claude Code: host-reported total_cost_usd delta. Jev request tokens are listed separately and added to token totals; at the list price in JEV_PRICING (0.042 USD per 1M input tokens) they are below 0.004 USD per cell.",
+  "hosts": {
+    "codex": "codex-cli 0.172.0, ChatGPT Pro login, baseline gpt-6.2-sol xhigh, driver codex app-server",
+    "claude": "Claude Code 2.1.332, baseline claude-opus-5-5 xhigh, headless stream-json, tools Read,Write,Edit,Glob,Grep,Bash,Agent"
+  },
+  "builds": {
+    "codex": "plugin 0.8.83 with the working tree of branch fix/codex-latest-host (base bc6a456, uncommitted; candidate.patch below) built and copied over the installed dist; none of the changed paths ran in these cells apart from the shared hook entry",
+    "claude": "released plugin 0.8.83 (the branch changes no Claude hook code)"
+  },
+  "arms": {
+    "off": "Codex: JEV_CODEX_ENABLED=0 and the native base URL. Claude Code: gateMode off, Router and Compact disabled, JEV_GATE_MODE=off.",
+    "on": "As installed: Gate auto, Router on, Compact on; Astra/Fable automatic targets off."
+  },
+  "sha256": {
+    "codex_plan": "3abe03cc7317fe90520787fa5462916a094ac544cb6f7323073b8eca94cc603b",
+    "codex_run": "c0a14b546b5cd467c0878829c5e4f4d6c7892ef0341950ed61724e282127e331",
+    "codex_report": "fddc05c86e803481b6d6c72b9180cdffb6c4291f2d31c3851c5a93dc5a6b870b",
+    "codex_candidate_patch": "ed5b146208dd14ee5ac50a51bd611f4f6c66f7a938b68ad18cec02548d6dd59d",
+    "claude_plan": "c38ba9738c5295b0cf7d15fd6dcff6e6bcd401363f1741c41a4fa596163e408b",
+    "claude_run": "c26f2df283e2cdbe63547b21f6d77bd3f55280f805c176c3725ef4ed91a515b4",
+    "claude_report": "8735381f83ce5b87bcedcd6fbf3f5a222f22fb48f051a5f9fab41a2cc322a26d"
+  },
+  "codex": {
+    "planned": 4,
+    "finished": 4,
+    "quality_pass_tasks": "12/12",
+    "comparison": {
+      "pairs": [
+        {
+          "rep": 1,
+          "off": 7.654,
+          "on": 3.883,
+          "change_pct": -49.3,
+          "tokens_off": 1333474,
+          "tokens_on_with_jev": 893942,
+          "tokens_change_pct": -33,
+          "session_off": 11.927,
+          "session_on": 8.062,
+          "session_change_pct": -32.4,
+          "wall_off_s": 300,
+          "wall_on_s": 160,
+          "quality_off": "3/3",
+          "quality_on": "3/3"
+        },
+        {
+          "rep": 2,
+          "off": 7.575,
+          "on": 4.838,
+          "change_pct": -36.1,
+          "tokens_off": 1249436,
+          "tokens_on_with_jev": 1265117,
+          "tokens_change_pct": 1.3,
+          "session_off": 11.759,
+          "session_on": 8.959,
+          "session_change_pct": -23.8,
+          "wall_off_s": 308,
+          "wall_on_s": 199,
+          "quality_off": "3/3",
+          "quality_on": "3/3"
+        }
+      ],
+      "pooled": {
+        "off": 15.229,
+        "on": 8.721,
+        "change_pct": -42.7,
+        "tokens_off": 2582910,
+        "tokens_on_with_jev": 2159059,
+        "tokens_change_pct": -16.4
+      }
+    },
+    "cells": [
+      {
+        "id": "r1-off",
+        "rep": 1,
+        "arm": "off",
+        "state": "ok",
+        "prime_credits": 4.273,
+        "prime_tokens": 81121,
+        "task_credits": 7.654,
+        "task_provider_tokens": 1333474,
+        "jev_calls": 0,
+        "jev_input_tokens": 0,
+        "jev_output_tokens": 0,
+        "task_tokens_with_jev": 1333474,
+        "jev_list_usd": 0,
+        "task_wall_s": 300,
+        "quality_pass": "3/3",
+        "tasks": [
+          {
+            "id": "interval-subtract",
+            "credits": 2.324,
+            "provider_tokens": 418160,
+            "output_tokens": 3359,
+            "wall_s": 79
+          },
+          {
+            "id": "atomic-ledger",
+            "credits": 2.89,
+            "provider_tokens": 534680,
+            "output_tokens": 4936,
+            "wall_s": 112
+          },
+          {
+            "id": "dependency-order",
+            "credits": 2.439,
+            "provider_tokens": 380634,
+            "output_tokens": 4893,
+            "wall_s": 109
+          }
+        ]
+      },
+      {
+        "id": "r1-on",
+        "rep": 1,
+        "arm": "on",
+        "state": "ok",
+        "prime_credits": 4.179,
+        "prime_tokens": 80806,
+        "task_credits": 3.883,
+        "task_provider_tokens": 833563,
+        "jev_calls": 13,
+        "jev_input_tokens": 57995,
+        "jev_output_tokens": 2384,
+        "task_tokens_with_jev": 893942,
+        "jev_list_usd": 0.002,
+        "task_wall_s": 160,
+        "quality_pass": "3/3",
+        "tasks": [
+          {
+            "id": "interval-subtract",
+            "credits": 2.256,
+            "provider_tokens": 320189,
+            "output_tokens": 1858,
+            "wall_s": 50,
+            "requests_by_pair": {
+              "root gpt-6.1-terra/medium": 4
+            },
+            "gate_a": [
+              "direct:admission_not_worth/cost_model"
+            ],
+            "incomplete_usage_requests": 0,
+            "trace_vs_host_root_tokens": "320189/320189"
+          },
+          {
+            "id": "atomic-ledger",
+            "credits": 0.788,
+            "provider_tokens": 251147,
+            "output_tokens": 2272,
+            "wall_s": 54,
+            "requests_by_pair": {
+              "root gpt-6.1-terra/medium": 3
+            },
+            "gate_a": [
+              "direct:admission_not_worth/cost_model"
+            ],
+            "incomplete_usage_requests": 0,
+            "trace_vs_host_root_tokens": "251147/251147"
+          },
+          {
+            "id": "dependency-order",
+            "credits": 0.839,
+            "provider_tokens": 262227,
+            "output_tokens": 2385,
+            "wall_s": 56,
+            "requests_by_pair": {
+              "root gpt-6.1-terra/medium": 3
+            },
+            "gate_a": [
+              "direct:admission_not_worth/cost_model"
+            ],
+            "incomplete_usage_requests": 0,
+            "trace_vs_host_root_tokens": "262227/262227"
+          }
+        ],
+        "task_requests_by_pair": {
+          "root gpt-6.1-terra/medium": 10
+        }
+      },
+      {
+        "id": "r2-on",
+        "rep": 2,
+        "arm": "on",
+        "state": "ok",
+        "prime_credits": 4.121,
+        "prime_tokens": 80582,
+        "task_credits": 4.838,
+        "task_provider_tokens": 1181552,
+        "jev_calls": 17,
+        "jev_input_tokens": 80367,
+        "jev_output_tokens": 3198,
+        "task_tokens_with_jev": 1265117,
+        "jev_list_usd": 0.003,
+        "task_wall_s": 199,
+        "quality_pass": "3/3",
+        "tasks": [
+          {
+            "id": "interval-subtract",
+            "credits": 2.824,
+            "provider_tokens": 485352,
+            "output_tokens": 3238,
+            "wall_s": 78,
+            "requests_by_pair": {
+              "root gpt-6.1-terra/medium": 6
+            },
+            "gate_a": [
+              "direct:admission_not_worth/cost_model"
+            ],
+            "incomplete_usage_requests": 0,
+            "trace_vs_host_root_tokens": "485352/485352"
+          },
+          {
+            "id": "atomic-ledger",
+            "credits": 1.005,
+            "provider_tokens": 340922,
+            "output_tokens": 2729,
+            "wall_s": 62,
+            "requests_by_pair": {
+              "root gpt-6.1-terra/medium": 3,
+              "root gpt-6-luna/high": 1
+            },
+            "gate_a": [
+              "direct:admission_not_worth/cost_model"
+            ],
+            "incomplete_usage_requests": 0,
+            "trace_vs_host_root_tokens": "340922/340922"
+          },
+          {
+            "id": "dependency-order",
+            "credits": 1.009,
+            "provider_tokens": 355278,
+            "output_tokens": 2287,
+            "wall_s": 59,
+            "requests_by_pair": {
+              "root gpt-6.1-terra/medium": 4
+            },
+            "gate_a": [
+              "direct:admission_not_worth/cost_model"
+            ],
+            "incomplete_usage_requests": 0,
+            "trace_vs_host_root_tokens": "355278/355278"
+          }
+        ],
+        "task_requests_by_pair": {
+          "root gpt-6.1-terra/medium": 13,
+          "root gpt-6-luna/high": 1
+        }
+      },
+      {
+        "id": "r2-off",
+        "rep": 2,
+        "arm": "off",
+        "state": "ok",
+        "prime_credits": 4.184,
+        "prime_tokens": 80767,
+        "task_credits": 7.575,
+        "task_provider_tokens": 1249436,
+        "jev_calls": 0,
+        "jev_input_tokens": 0,
+        "jev_output_tokens": 0,
+        "task_tokens_with_jev": 1249436,
+        "jev_list_usd": 0,
+        "task_wall_s": 308,
+        "quality_pass": "3/3",
+        "tasks": [
+          {
+            "id": "interval-subtract",
+            "credits": 2.452,
+            "provider_tokens": 418483,
+            "output_tokens": 3793,
+            "wall_s": 89
+          },
+          {
+            "id": "atomic-ledger",
+            "credits": 2.684,
+            "provider_tokens": 446914,
+            "output_tokens": 5082,
+            "wall_s": 114
+          },
+          {
+            "id": "dependency-order",
+            "credits": 2.439,
+            "provider_tokens": 384039,
+            "output_tokens": 4772,
+            "wall_s": 105
+          }
+        ]
+      }
+    ]
+  },
+  "claude": {
+    "planned": 4,
+    "finished": 4,
+    "quality_pass_tasks": "12/12",
+    "comparison": {
+      "pairs": [
+        {
+          "rep": 1,
+          "off": 1.557,
+          "on": 1.176,
+          "change_pct": -24.5,
+          "tokens_off": 1782223,
+          "tokens_on_with_jev": 1382583,
+          "tokens_change_pct": -22.4,
+          "session_off": 3.07,
+          "session_on": 2.672,
+          "session_change_pct": -13,
+          "wall_off_s": 263,
+          "wall_on_s": 101,
+          "quality_off": "3/3",
+          "quality_on": "3/3"
+        },
+        {
+          "rep": 2,
+          "off": 1.804,
+          "on": 1.069,
+          "change_pct": -40.7,
+          "tokens_off": 2912992,
+          "tokens_on_with_jev": 1093012,
+          "tokens_change_pct": -62.5,
+          "session_off": 3.551,
+          "session_on": 2.541,
+          "session_change_pct": -28.4,
+          "wall_off_s": 270,
+          "wall_on_s": 84,
+          "quality_off": "3/3",
+          "quality_on": "3/3"
+        }
+      ],
+      "pooled": {
+        "off": 3.361,
+        "on": 2.245,
+        "change_pct": -33.2,
+        "tokens_off": 4695215,
+        "tokens_on_with_jev": 2475595,
+        "tokens_change_pct": -47.3
+      }
+    },
+    "cells": [
+      {
+        "id": "r1-off",
+        "rep": 1,
+        "arm": "off",
+        "state": "ok",
+        "prime_cost_usd": 1.513,
+        "prime_tokens": 133515,
+        "task_cost_usd": 1.557,
+        "task_host_tokens": 1782223,
+        "jev_calls": 0,
+        "jev_input_tokens": 0,
+        "jev_output_tokens": 0,
+        "jev_list_usd": 0,
+        "task_cost_with_jev_usd": 1.557,
+        "task_tokens_with_jev": 1782223,
+        "task_wall_s": 263,
+        "quality_pass": "3/3",
+        "tasks": [
+          {
+            "id": "interval-subtract",
+            "cost_usd": 0.722,
+            "host_tokens": 833927,
+            "requests": 7,
+            "wall_s": 74,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 14,
+                "cache_read": 775268,
+                "cache_write": 50484,
+                "output": 8161,
+                "cost_usd": 0.722
+              }
+            }
+          },
+          {
+            "id": "atomic-ledger",
+            "cost_usd": 0.422,
+            "host_tokens": 455001,
+            "requests": 5,
+            "wall_s": 98,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 8,
+                "cache_read": 430328,
+                "cache_write": 13084,
+                "output": 11581,
+                "cost_usd": 0.422
+              }
+            }
+          },
+          {
+            "id": "dependency-order",
+            "cost_usd": 0.413,
+            "host_tokens": 493295,
+            "requests": 5,
+            "wall_s": 91,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 8,
+                "cache_read": 469913,
+                "cache_write": 12383,
+                "output": 10991,
+                "cost_usd": 0.413
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "r1-on",
+        "rep": 1,
+        "arm": "on",
+        "state": "ok",
+        "prime_cost_usd": 1.496,
+        "prime_tokens": 132681,
+        "task_cost_usd": 1.176,
+        "task_host_tokens": 1362878,
+        "jev_calls": 6,
+        "jev_input_tokens": 18742,
+        "jev_output_tokens": 963,
+        "jev_list_usd": 0.00079,
+        "task_cost_with_jev_usd": 1.176,
+        "task_tokens_with_jev": 1382583,
+        "task_wall_s": 101,
+        "quality_pass": "3/3",
+        "tasks": [
+          {
+            "id": "interval-subtract",
+            "cost_usd": 0.451,
+            "host_tokens": 302222,
+            "requests": 3,
+            "wall_s": 37,
+            "by_model": {
+              "claude-sonnet-5-5": {
+                "input": 8,
+                "cache_read": 198195,
+                "cache_write": 101493,
+                "output": 2526,
+                "cost_usd": 0.451
+              }
+            }
+          },
+          {
+            "id": "atomic-ledger",
+            "cost_usd": 0.534,
+            "host_tokens": 628938,
+            "requests": 5,
+            "wall_s": 35,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 6,
+                "cache_read": 371819,
+                "cache_write": 48381,
+                "output": 1041,
+                "cost_usd": 0.482
+              },
+              "claude-sonnet-5-5": {
+                "input": 6,
+                "cache_read": 203776,
+                "cache_write": 1222,
+                "output": 2687,
+                "cost_usd": 0.052
+              }
+            }
+          },
+          {
+            "id": "dependency-order",
+            "cost_usd": 0.19,
+            "host_tokens": 431718,
+            "requests": 3,
+            "wall_s": 29,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 8,
+                "cache_read": 423735,
+                "cache_write": 4519,
+                "output": 3456,
+                "cost_usd": 0.19
+              }
+            }
+          }
+        ],
+        "decisions": [
+          {
+            "gate_a": "direct:admission_delivery_failed"
+          },
+          {
+            "model": null,
+            "effort": null,
+            "reasons": {
+              "model": "not_asked",
+              "effort": "not_asked"
+            }
+          },
+          {
+            "gate_a": "direct:admission_not_worth"
+          },
+          {
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "reasons": {
+              "model": "selected",
+              "effort": "selected"
+            }
+          },
+          {
+            "gate_a": "direct:admission_not_worth"
+          },
+          {
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "reasons": {
+              "model": "selected",
+              "effort": "selected"
+            }
+          },
+          {
+            "stop": "baseline_reach",
+            "index": 2
+          },
+          {
+            "gate_a": "direct:admission_low_confidence"
+          },
+          {
+            "model": null,
+            "effort": "medium",
+            "reasons": {
+              "model": "cost_hold",
+              "effort": "selected"
+            }
+          }
+        ]
+      },
+      {
+        "id": "r2-on",
+        "rep": 2,
+        "arm": "on",
+        "state": "ok",
+        "prime_cost_usd": 1.472,
+        "prime_tokens": 131447,
+        "task_cost_usd": 1.069,
+        "task_host_tokens": 1073434,
+        "jev_calls": 6,
+        "jev_input_tokens": 18615,
+        "jev_output_tokens": 963,
+        "jev_list_usd": 0.00078,
+        "task_cost_with_jev_usd": 1.069,
+        "task_tokens_with_jev": 1093012,
+        "task_wall_s": 84,
+        "quality_pass": "3/3",
+        "tasks": [
+          {
+            "id": "interval-subtract",
+            "cost_usd": 0.422,
+            "host_tokens": 300800,
+            "requests": 3,
+            "wall_s": 21,
+            "by_model": {
+              "claude-sonnet-5-5": {
+                "input": 8,
+                "cache_read": 204140,
+                "cache_write": 94207,
+                "output": 2445,
+                "cost_usd": 0.422
+              }
+            }
+          },
+          {
+            "id": "atomic-ledger",
+            "cost_usd": 0.459,
+            "host_tokens": 346294,
+            "requests": 3,
+            "wall_s": 29,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 2,
+                "cache_read": 92023,
+                "cache_write": 46692,
+                "output": 581,
+                "cost_usd": 0.404
+              },
+              "claude-sonnet-5-5": {
+                "input": 6,
+                "cache_read": 202763,
+                "cache_write": 1255,
+                "output": 2972,
+                "cost_usd": 0.055
+              }
+            }
+          },
+          {
+            "id": "dependency-order",
+            "cost_usd": 0.188,
+            "host_tokens": 426340,
+            "requests": 3,
+            "wall_s": 34,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 8,
+                "cache_read": 418443,
+                "cache_write": 4427,
+                "output": 3462,
+                "cost_usd": 0.188
+              }
+            }
+          }
+        ],
+        "decisions": [
+          {
+            "gate_a": "direct:admission_delivery_failed"
+          },
+          {
+            "model": null,
+            "effort": null,
+            "reasons": {
+              "model": "not_asked",
+              "effort": "not_asked"
+            }
+          },
+          {
+            "gate_a": "direct:admission_not_worth"
+          },
+          {
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "reasons": {
+              "model": "selected",
+              "effort": "selected"
+            }
+          },
+          {
+            "gate_a": "direct:admission_not_worth"
+          },
+          {
+            "model": "claude-sonnet-5-5",
+            "effort": "medium",
+            "reasons": {
+              "model": "selected",
+              "effort": "selected"
+            }
+          },
+          {
+            "stop": "baseline_reach",
+            "index": 2
+          },
+          {
+            "gate_a": "direct:admission_low_confidence"
+          },
+          {
+            "model": null,
+            "effort": "medium",
+            "reasons": {
+              "model": "cost_hold",
+              "effort": "selected"
+            }
+          }
+        ]
+      },
+      {
+        "id": "r2-off",
+        "rep": 2,
+        "arm": "off",
+        "state": "ok",
+        "prime_cost_usd": 1.747,
+        "prime_tokens": 145202,
+        "task_cost_usd": 1.804,
+        "task_host_tokens": 2912992,
+        "jev_calls": 0,
+        "jev_input_tokens": 0,
+        "jev_output_tokens": 0,
+        "jev_list_usd": 0,
+        "task_cost_with_jev_usd": 1.804,
+        "task_tokens_with_jev": 2912992,
+        "task_wall_s": 270,
+        "quality_pass": "3/3",
+        "tasks": [
+          {
+            "id": "interval-subtract",
+            "cost_usd": 0.777,
+            "host_tokens": 896560,
+            "requests": 8,
+            "wall_s": 66,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 14,
+                "cache_read": 829622,
+                "cache_write": 60584,
+                "output": 6340,
+                "cost_usd": 0.777
+              }
+            }
+          },
+          {
+            "id": "atomic-ledger",
+            "cost_usd": 0.428,
+            "host_tokens": 801246,
+            "requests": 7,
+            "wall_s": 84,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 12,
+                "cache_read": 780999,
+                "cache_write": 11118,
+                "output": 9117,
+                "cost_usd": 0.428
+              }
+            }
+          },
+          {
+            "id": "dependency-order",
+            "cost_usd": 0.599,
+            "host_tokens": 1215186,
+            "requests": 10,
+            "wall_s": 120,
+            "by_model": {
+              "claude-opus-5-5": {
+                "input": 16,
+                "cache_read": 1188650,
+                "cache_write": 14107,
+                "output": 12413,
+                "cost_usd": 0.599
+              }
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "claude_output_forecast_followup": {
+    "plan_sha256": "42e21aff568c90a5788c79a9335eb6db340faf91c878e66d0849ae103678c72a",
+    "candidate_patch_sha256": "f10a703344c2cec4ac6905f5046a3ec16ccffc10048e737e3079c350fb904713",
+    "change": "src/route-cost.ts: a root switch worst case counts no output saving (outputRange [0, latest output] over a turn too)",
+    "planned": 2,
+    "finished": 2,
+    "quality_pass_tasks": "6/6",
+    "comparison": {
+      "off_pooled": 3.361,
+      "on_released_pooled": 2.245,
+      "on_fix_pooled": 1.936,
+      "on_fix_change_vs_off_pct": -42.4,
+      "on_fix_change_vs_released_pct": -13.8,
+      "note": "OFF and released ON from the cells above; not re-run beside these"
+    },
+    "cells": [
+      {
+        "id": "f1-on",
+        "arm": "on",
+        "state": "ok",
+        "task_usd": 1.021,
+        "host_task_usd": 1.02,
+        "task_tokens": 1547638,
+        "jev_calls": 6,
+        "quality": "3/3",
+        "turns": [
+          {
+            "usd": 0.565,
+            "req": 6,
+            "models": {
+              "opus-5-5": {
+                "usd": 0.565,
+                "write": 45543,
+                "read": 629241,
+                "out": 3720
+              }
+            }
+          },
+          {
+            "usd": 0.229,
+            "req": 5,
+            "models": {
+              "opus-5-5": {
+                "usd": 0.229,
+                "write": 5861,
+                "read": 415053,
+                "out": 4936
+              }
+            }
+          },
+          {
+            "usd": 0.227,
+            "req": 5,
+            "models": {
+              "opus-5-5": {
+                "usd": 0.227,
+                "write": 5653,
+                "read": 432850,
+                "out": 4753
+              }
+            }
+          }
+        ]
+      },
+      {
+        "id": "f2-on",
+        "arm": "on",
+        "state": "ok",
+        "task_usd": 0.915,
+        "host_task_usd": 0.915,
+        "task_tokens": 1246946,
+        "jev_calls": 6,
+        "quality": "3/3",
+        "turns": [
+          {
+            "usd": 0.467,
+            "req": 5,
+            "models": {
+              "opus-5-5": {
+                "usd": 0.467,
+                "write": 42110,
+                "read": 354318,
+                "out": 2972
+              }
+            }
+          },
+          {
+            "usd": 0.227,
+            "req": 5,
+            "models": {
+              "opus-5-5": {
+                "usd": 0.227,
+                "write": 5797,
+                "read": 404504,
+                "out": 5003
+              }
+            }
+          },
+          {
+            "usd": 0.22,
+            "req": 5,
+            "models": {
+              "opus-5-5": {
+                "usd": 0.22,
+                "write": 5458,
+                "read": 422167,
+                "out": 4593
+              }
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

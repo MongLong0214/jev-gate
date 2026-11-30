@@ -7,8 +7,11 @@ import { providerContextLimit, providerPrice } from './provider-prices.js';
  * for every model, with no baseline conversation to return to. Null for the same model: an effort change alone kept
  * the cache (read ratio p10 1.00 over 383 same-model effort changes, 2026-10). `added` is the new input the switched
  * request carries past the observed prefix, such as the person's prompt; it sets the price band, not the token counts.
- * `horizon` is the most requests the target can serve; the hold is judged over `STRETCH_FEWEST` of them. Over a turn each produces the latest observed output; one
- * request alone (Codex, a spawn) may produce none to that, so its worst case counts no output saving.
+ * `horizon` is the most requests the target can serve; the hold is judged over `STRETCH_FEWEST` of them. Each may produce
+ * none to the latest observed output, so the worst case counts no output saving: the latest output does not predict the
+ * next ones (1,120 root turns of 14 days of transcripts to 2026-11-30: the request before a turn out-produced the mean of the
+ * turn's first two in 59%, by 1.3x at the median). Replaying those turns as cold switches from Opus, judging by the latest output let 10 of
+ * 10 Sonnet and 32 of 229 Haiku switches cost more than staying; with none, the 144 Haiku switches it allows all save.
  */
 export const routeCost = (host: 'claude' | 'codex', from: string, to: string, cache: ModelCache | undefined, epoch: string, now: number, added = 1, horizon = 1) => {
   if (from === to) return null;
@@ -32,9 +35,9 @@ export const routeCost = (host: 'claude' | 'codex', from: string, to: string, ca
   // Claude's latest observed write TTL supplies the active context's write policy for a model not yet seen. Cache
   // expiry still uses each model's own observation; absent TTL retains the conservative price range.
   return { ...switchCost({ prefix, targetHeld: size(target) ?? 0, baseline: fromPrice, target: toPrice, baselineCache: cacheState(baseline, now), targetCache,
-    baselineWrite: writeRate(fromPrice, ttl(baseline) ?? (host === 'claude' ? ttl(latest) : null)), targetWrite: writeRate(toPrice, ttl(target) ?? (host === 'claude' ? ttl(latest) : null)), outputRange: latest?.output != null ? [horizon > 1 ? latest.output : 0, latest.output] : null, returns: cache !== undefined, horizon: [Math.min(STRETCH_FEWEST, horizon), horizon] }),
+    baselineWrite: writeRate(fromPrice, ttl(baseline) ?? (host === 'claude' ? ttl(latest) : null)), targetWrite: writeRate(toPrice, ttl(target) ?? (host === 'claude' ? ttl(latest) : null)), outputRange: latest?.output != null ? [0, latest.output] : null, returns: cache !== undefined, horizon: [Math.min(STRETCH_FEWEST, horizon), horizon] }),
     evidence: { baseline: seen(baseline), target: seen(target), write_ttl_source: host === 'claude' && ttl(latest) !== null ? 'observed_context' : 'per_model_or_unknown', prefix_source: prefix === null ? 'unobserved' : latest === baseline ? 'baseline' : latest === target ? 'target' : latest!.model },
-    output_basis: horizon > 1 ? 'previous_output' : 'scenario_zero_to_previous_output', future_output: 'unknown', new_content: added > 1 ? 'price_band_only' : 'unobserved_not_counted', jev_cost: 'separate_observed_usage',
+    output_basis: 'scenario_zero_to_previous_output', future_output: 'unknown', new_content: added > 1 ? 'price_band_only' : 'unobserved_not_counted', jev_cost: 'separate_observed_usage',
     scope: horizon > 1 ? 'turn_horizon' : 'next_request_scenario', horizon, return_horizon: 'request_after_horizon_may_return_to_baseline', return_cost: 'in_delta_usd', handoff_cost: 'unknown', whole_session_cost: 'unknown' };
 };
 /**

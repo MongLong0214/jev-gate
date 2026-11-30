@@ -169,6 +169,8 @@ describe('native Codex hook', () => {
   it('separates Codex defaults and rejects relative overrides', () => {
     expect(codexTraceDir({ XDG_STATE_HOME: '/state', CLAUDE_PROJECT_DIR: '/wrong' })).toBe('/state/jev-gate/codex/traces');
     expect(codexTraceDir({ JEV_CODEX_TRACE_DIR: '/codex', JEV_GATE_TRACE_DIR: '/claude' })).toBe('/codex');
+    // Claude setup exports JEV_GATE_TRACE_DIR, so a Codex started inside a Claude session inherits it; readers look in the Codex directory.
+    expect(codexTraceDir({ XDG_STATE_HOME: '/state', JEV_GATE_TRACE_DIR: '/claude' })).toBe('/state/jev-gate/codex/traces');
     expect(() => codexTraceDir({ JEV_CODEX_TRACE_DIR: '' })).toThrow();
   });
 });

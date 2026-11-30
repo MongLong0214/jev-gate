@@ -197,9 +197,9 @@ export const drain = async <C, R>(gen: AsyncGenerator<C, R>): Promise<{ chunks: 
  * One unassessed native turn answered by `model`, with real counts: that model then holds this conversation's prefix,
  * which is what lets the switch cost guard allow a switch to it. Its records are dropped.
  */
-export const warmRoot = async (router: Router, f: { engine: RouterEngine; logs: unknown[] }, model: string, effort?: SymbolicEffort): Promise<void> => {
+export const warmRoot = async (router: Router, f: { engine: RouterEngine; logs: unknown[] }, model: string, effort?: SymbolicEffort, usage: Record<string, unknown> = {}): Promise<void> => {
   router.turnStart({ turnId: 'warm', text: '' });
-  await drain(router.turnStep(f.engine, { turnId: 'warm', index: 0, model, ...(effort ? { effort } : {}) }, streamNext<{ model: string }>(undefined, { input_tokens: 900, output_tokens: 20, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 1000 }).next));
+  await drain(router.turnStep(f.engine, { turnId: 'warm', index: 0, model, ...(effort ? { effort } : {}) }, streamNext<{ model: string }>(undefined, { input_tokens: 900, output_tokens: 20, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 1000, ...usage }).next));
   router.turnComplete({ turnId: 'warm', reason: 'answer' });
   f.logs.length = 0;
 };

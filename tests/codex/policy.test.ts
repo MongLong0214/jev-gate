@@ -309,6 +309,14 @@ describe('native check evidence', () => {
     const observation = codexObservation([{ id: 'c1', type: 'commandExecution', command: "/bin/zsh -c 'vitest run'", status: 'failed', exitCode: 1 }, { id: 'w', type: 'fileChange', status: 'inProgress' }, { id: 'c2', type: 'commandExecution', command: "/bin/zsh -c 'vitest run; true'", status: 'completed', exitCode: 0 }], false, commands);
     expect(observation).toMatchObject({ truncated: true, openWrite: true, lastWrite: 1, runs: [{ command: 'vitest run', status: 'failed' }, { command: "/bin/zsh -c 'vitest run; true'", status: 'passed' }] });
   });
+  it('attributes a command the host wrapped in double quotes because it holds a single quote (Codex 0.172.0)', () => {
+    const original = String.raw`rg -n '^\s*export\s+(async\s+)?(function|const)\b' src/codex/router.ts`;
+    const wrapped = String.raw`/bin/zsh -lc "rg -n '"'^'"\\s*export\\s+(async\\s+)?(function|const)\\b' src/codex/router.ts"`;
+    const run = (command: string) => codexObservation([{ id: 'c', type: 'commandExecution', command, status: 'completed', exitCode: 0 }], true, new Map([['c', original]])).runs[0]!.command;
+    expect(run(wrapped)).toBe(original);
+    expect(run(`/bin/zsh -lc '${original.replaceAll("'", "'\\''")}'`)).toBe(original);
+    for (const other of [`${wrapped} && true`, `${wrapped.slice(0, -1)}; true"`, String.raw`/bin/zsh -lc "rg -n '$HOME'"`]) expect(run(other)).toBe(other);
+  });
 });
 describe('native transport authority', () => {
   it('confirms Ultra only from an official host setting and preserves selected versus wire facts', async () => {

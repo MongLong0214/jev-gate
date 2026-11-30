@@ -15,9 +15,9 @@ afterEach(() => dirs.splice(0).forEach(dir => rmSync(dir, { recursive: true, for
 const temporary = () => { const path = mkdtempSync(join(tmpdir(), 'jev-doctor-test-')); dirs.push(path); return path; };
 const claudeModels = [{ value: 'haiku', resolvedModel: 'claude-haiku-5-5', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] }];
 const codexModel = (model = 'gpt-6-luna', efforts = ['low', 'medium', 'high', 'xhigh', 'max']) => ({ model, description: 'Fast and affordable model for easier tasks', supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) });
-function fixture(host: 'claude' | 'codex', rows: unknown[], delayedVersion = false) {
+function fixture(host: 'claude' | 'codex', rows: unknown[], delayedVersion = false, hooks: unknown[] = []) {
   const dir = temporary(), log = join(dir, 'rpc.log');
-  const script = `#!${process.execPath}\nif(process.argv.includes('--version')){if(${delayedVersion})setTimeout(()=>{},60000);else console.log('${host === 'claude' ? '2.1.294 (Claude Code)' : 'codex-cli 0.161.0'}')}else if(process.argv[2]==='auth'){console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai'}))}else{const fs=require('node:fs'),readline=require('node:readline');const rows=${JSON.stringify(rows)};readline.createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);fs.appendFileSync(process.env.PROBE_LOG,JSON.stringify(r)+'\\n');if(r.type==='control_request')process.stdout.write(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:r.request_id,response:{models:rows}}})+'\\n');else if(r.id)process.stdout.write(JSON.stringify({id:r.id,result:r.method==='initialize'?{}:{data:rows,nextCursor:null}})+'\\n')});}`;
+  const script = `#!${process.execPath}\nif(process.argv.includes('--version')){if(${delayedVersion})setTimeout(()=>{},60000);else console.log('${host === 'claude' ? '2.1.294 (Claude Code)' : 'codex-cli 0.161.0'}')}else if(process.argv[2]==='auth'){console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai'}))}else{const fs=require('node:fs'),readline=require('node:readline');const rows=${JSON.stringify(rows)};readline.createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);fs.appendFileSync(process.env.PROBE_LOG,JSON.stringify(r)+'\\n');if(r.type==='control_request')process.stdout.write(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:r.request_id,response:{models:rows}}})+'\\n');else if(r.id)process.stdout.write(JSON.stringify({id:r.id,result:r.method==='initialize'?{}:r.method==='hooks/list'?{data:[{hooks:${JSON.stringify(hooks)}}]}:{data:rows,nextCursor:null}})+'\\n')});}`;
   writeFileSync(join(dir, host), script); chmodSync(join(dir, host), 0o700);
   return { dir, log, env: { PATH: `${dir}:${dirname(process.execPath)}`, HOME: dir, CODEX_HOME: dir, XDG_STATE_HOME: join(dir, 'state'), PROBE_LOG: log } };
 }
@@ -62,7 +62,7 @@ describe('Doctor native model and effort compatibility', () => {
   it('queries Codex only with initialize/model-list RPCs and enumerates all supported efforts', async () => {
     const fake = fixture('codex', [codexModel()]), inventory = await codexModelInventory(fake.env, fake.dir);
     expect(inventory.complete).toBe(true); expect(inventory.models[0]?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
-    expect(readFileSync(fake.log, 'utf8').trim().split('\n').map(line => JSON.parse(line).method)).toEqual(['initialize', 'initialized', 'model/list']);
+    expect(readFileSync(fake.log, 'utf8').trim().split('\n').map(line => JSON.parse(line).method)).toEqual(['initialize', 'initialized', 'model/list', 'hooks/list']);
     expect(codexCompatibility(inventory, fake.env).find(v => v.model === 'gpt-6-luna')?.state).toBe('compatible');
   });
   it('rejects unavailable explicit Codex targets and unsupported owned-profile efforts', () => {
@@ -120,6 +120,20 @@ describe('Doctor reports', () => {
     expect(hooks).toHaveLength(11);
     expect(hooks.filter(c => c.level !== 'ok')).toEqual([]);
     expect(readFileSync(fake.log, 'utf8')).not.toContain('turn/start');
+  });
+  it.each([['trusted', 'ok'], ['managed', 'ok'], ['modified', 'fail'], ['untrusted', 'fail']] as const)('reads native hook approval: %s hooks report %s', async (trustStatus, level) => {
+    const hooks = ['sessionStart', 'userPromptSubmit', 'stop'].map(eventName => ({ eventName, key: eventName, source: 'plugin', pluginId: 'jev-gate@jev-gate-codex', enabled: true, trustStatus: eventName === 'stop' ? trustStatus : 'trusted' }));
+    const fake = fixture('codex', [codexModel()], false, [...hooks, { eventName: 'stop', key: 'other', source: 'plugin', pluginId: 'other@market', enabled: true, trustStatus: 'modified' }]);
+    const result = await codexDoctor(join(__dirname, '../plugins/codex'), fake.env, fake.dir);
+    const trust = result.report.checks.filter(c => c.message.startsWith('Codex hook trust:'));
+    expect(trust).toHaveLength(1); expect(trust[0]!.level).toBe(level); expect(trust[0]!.group).toBe('host');
+    if (level === 'fail') { expect(result.ok).toBe(false); expect(trust[0]!.message).toContain(`1 of 3 installed Jev Gate hooks are not approved (${trustStatus})`); expect(trust[0]!.action).toContain('/hooks'); }
+    expect(readFileSync(fake.log, 'utf8')).not.toMatch(/config\/batchWrite|config\/value\/write|turn\/start/);
+  });
+  it('keeps hook approval unverified when no Jev Gate hook is listed', async () => {
+    const fake = fixture('codex', [codexModel()]);
+    const trust = (await codexDoctor(join(__dirname, '../plugins/codex'), fake.env, fake.dir)).report.checks.filter(c => c.message.startsWith('Codex hook trust:'));
+    expect(trust.map(c => c.level)).toEqual(['warn']); expect(trust[0]!.message).toContain('no enabled Jev Gate plugin hook');
   });
   it.each(['command', 'matcher', 'duplicate-group', 'duplicate-handler', 'missing-event', 'type', 'timeout', 'terminal-timeout'])('rejects a changed Codex hook declaration: %s', async invalid => {
     const fake = fixture('codex', [codexModel()]), root = join(fake.dir, 'plugin');

@@ -9,6 +9,7 @@ import { readJob } from '../../src/job.js';
 import { loadActivity } from '../../src/activity.js';
 import { WebSocket } from 'ws';
 import { startCodexSession } from '../../src/codex/launch.js';
+import { codexSuccessor } from '../../src/codex/catalog.js';
 
 // Real Codex process + real plugin + real MCP + fake local model. Never uses a model key/login.
 // Explicit opt-in: this exercises Codex's installer and removes only its uniquely named test installation.
@@ -211,10 +212,12 @@ describe.skipIf(!required)('real Codex native plugin runtime', () => {
       expect(JSON.stringify(requests[0])).toContain('jev_agent');
       expect(JSON.stringify(requests[0])).toContain('Jev Gate');
       const rows=readdirSync(trace).filter(f=>f.endsWith('.json')).map(f=>JSON.parse(readFileSync(join(trace,f),'utf8')) as Rec);
+      // With model routing on, a baseline the host's own catalog supersedes runs on its newest successor (0.172.0 lists the 6.2 models).
+      const newest = (model: string): string => codexSuccessor(model, session.policy.catalog) ?? model;
       if (rootPair) {
         // Native model selection must survive missing billing/cache estimates.
         const downgrade=scenario.endsWith('model') || scenario.endsWith('both');
-        expect(requests[0]!['model']).toBe(downgrade ? 'gpt-6-luna' : baselineModel);
+        expect(requests[0]!['model']).toBe(downgrade ? 'gpt-6-luna' : newest(baselineModel));
         expect(rows.some(r=>r['phase']==='codex_router_result' && r['cost_reason']===(downgrade?'diagnostic_only':'not_checked')),JSON.stringify(rows)).toBe(true);
         expect((requests[0]!['reasoning'] as Rec)['effort']).toBe(targetEffort);
         expect(session.policy.sessions.size).toBe(1);
@@ -226,7 +229,7 @@ describe.skipIf(!required)('real Codex native plugin runtime', () => {
         const wireEffort = (requests[0]!['reasoning'] as Rec)['effort'];
         if (targetEffort === 'ultra') expect(['low', 'medium', 'high', 'xhigh', 'max']).toContain(wireEffort);
         else expect(wireEffort).toBe(targetEffort);
-        expect(requests[0]!['model']).toBe(scenario === 'routing-auto-model' ? 'gpt-6-astra' : scenario === 'routing-model-luna' ? 'gpt-6-luna' : baselineModel);
+        expect(requests[0]!['model']).toBe(scenario === 'routing-auto-model' ? newest('gpt-6-astra') : scenario === 'routing-model-luna' ? 'gpt-6-luna' : baselineModel);
         if (scenario === 'routing-model-luna') expect(rows.some(r => r['phase'] === 'codex_router_result' && r['cost_reason'] === 'diagnostic_only'), JSON.stringify(rows)).toBe(true);
         const selectedEffort = scenario === 'routing-model-luna' ? 'max' : targetEffort;
         expect(rows.some(r => r['phase'] === 'codex_route_applied' && r['selected_effort'] === selectedEffort && r['observed_host_effort'] === selectedEffort && r['submitted_effort'] === wireEffort && r['observed_effort'] === 'unknown' && r['applied'] === true), JSON.stringify(rows)).toBe(true);

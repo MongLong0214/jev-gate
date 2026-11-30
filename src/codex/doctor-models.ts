@@ -7,14 +7,14 @@ import { normalizeCatalog, generalCodexModel, codexTargetAllowed } from './catal
 import { codexCandidates, type CodexModel } from './router.js';
 import { loadCodexPolicy } from './config.js';
 
-export interface CodexInventory extends ModelInventory { catalog: CodexModel[] }
-/** Only initialize/model-list RPCs; no thread, turn, login, provider write or permission grant. */
+export interface CodexInventory extends ModelInventory { catalog: CodexModel[]; /** Native hooks/list rows; null when the list was not read. */ hooks?: Record<string, unknown>[] | null }
+/** Only initialize, model/list and hooks/list RPCs, all reads; no thread, turn, login, provider write, trust or permission grant. */
 export const codexModelInventory = async (env: Env, cwd: string): Promise<CodexInventory> => {
   const child = spawn('codex', ['app-server', '--stdio'], { env, cwd, stdio: ['pipe', 'pipe', 'ignore'] });
   const rpc = new CodexRpc(child.stdout, child.stdin);
   child.on('error', () => rpc.close()); child.stdin.on('error', () => rpc.close());
   let size = 0; child.stdout.on('data', chunk => { size += chunk.length; if (size > 512 * 1024) { rpc.close(); child.kill(); } });
-  const raw: unknown[] = [], cursors = new Set<string>(); let complete = false;
+  const raw: unknown[] = [], cursors = new Set<string>(); let complete = false; let hooks: Record<string, unknown>[] | null = null;
   const deadline = Date.now() + 4000, timer = setTimeout(() => { rpc.close(); child.kill(); }, 4000);
   try {
     await rpc.request('initialize', { clientInfo: { name: 'jev-gate-doctor', version: '1' }, capabilities: { experimentalApi: true } }, Math.max(1, deadline - Date.now()));
@@ -28,10 +28,14 @@ export const codexModelInventory = async (env: Env, cwd: string): Promise<CodexI
       if (typeof next !== 'string' || cursors.has(next)) break; cursors.add(next); cursor = next;
     }
   } catch { /* Completed pages remain usable; absent targets in an incomplete list stay unknown. */ }
+  try {
+    const listed = await rpc.request('hooks/list', { cwds: [cwd] }, Math.max(1, deadline - Date.now()));
+    if (Array.isArray(listed['data']) && listed['data'].every(e => Array.isArray((e as Record<string, unknown> | null)?.['hooks']))) hooks = listed['data'].flatMap(e => (e as Record<string, unknown>)['hooks'] as Record<string, unknown>[]);
+  } catch { /* An unread list is unknown trust, not missing trust. */ }
   finally { clearTimeout(timer); rpc.close(); child.stdin.destroy(); child.kill(); }
   const parsed = normalizeCatalog(raw, complete);
   const valid = parsed.complete && Object.keys(parsed.excluded).length === 0 && parsed.models.length > 0;
-  return { catalog: parsed.models, models: parsed.models.map(m => ({ id: m.model, efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort) })), complete: valid,
+  return { hooks, catalog: parsed.models, models: parsed.models.map(m => ({ id: m.model, efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort) })), complete: valid,
     error: valid ? null : raw.length ? 'invalid_response' : missingInventory().error };
 };
 export const codexCompatibility = (inventory: CodexInventory, env: Env): ModelCompatibility[] => {
