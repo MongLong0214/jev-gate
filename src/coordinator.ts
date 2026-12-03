@@ -74,7 +74,7 @@ const DISPATCH_DENY_TEXT: Record<DenyReason, string> = {
   dispatch_ineligible:
     'This owned agent call cannot be validated while orchestration is active. Dispatch the worker as a background call with no resume, team, fork or isolation field, and with a well-formed prompt within the size bound.',
   task_active:
-    'This task is already running and its worker was never observed to stop, so a second dispatch of it is refused rather than replacing a live writer. Wait for its result, or cancel it in the session first.',
+    'This task is already running and its worker was never observed to stop, so a second dispatch of it is refused rather than replacing a live writer. Wait for its result, or stop it with TaskStop. A worker stopped outside this session is released when the host\'s stop notice for it arrives.',
   attempt_mismatch: 'This dispatch is not the retry this job expects. Retry with the worker profile and model it names.',
   stale_generation:
     'A newer user request replaced this one while this dispatch was being validated, so it belongs to a job that is no longer in force. Nothing was run; dispatch from the current request.',

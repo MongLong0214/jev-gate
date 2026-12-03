@@ -13,6 +13,14 @@ export { dispatchMarker } from './claude-dispatch.js';
 /** #281: why a prompt was or was not taken as a native notice. Gate A records it, so notice inflow can be counted. */
 export type NoticeBasis = 'not_notice' | 'source' | 'transcript_row' | 'task_stop' | 'launch_receipt' | 'unproven';
 
+/** #281: a launch receipt sat up to 6.1 MiB before its notice (p90 2.3 MiB, 2026-10-17..20); 8 MiB parses in ~17 ms. */
+const NOTICE_TAIL_BYTES = 8 * 1024 * 1024;
+
+const textOf = (row: Record<string, unknown>): string | null => {
+  const content = (row['message'] as { content?: unknown } | undefined)?.content;
+  return typeof content === 'string' ? content : Array.isArray(content) && content.every(c => c?.type === 'text' && typeof c.text === 'string') ? content.map(c => c.text).join('\n') : null;
+};
+
 /** Suppress host-authored notice turns; this never establishes worker termination. */
 export const taskNoticeVerdict = (input: HookInput): { notice: boolean; basis: NoticeBasis; launched?: true; delivered?: true } => {
   const human = (basis: NoticeBasis) => ({ notice: false, basis });
@@ -29,14 +37,9 @@ export const taskNoticeVerdict = (input: HookInput): { notice: boolean; basis: N
   try {
     fd = openSync(input.transcript_path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
     const st = fstatSync(fd); if (!st.isFile()) return human('unproven');
-    // #281: a launch receipt sat up to 6.1 MiB before its notice (p90 2.3 MiB, 2026-10-17..20); 8 MiB parses in ~17 ms.
-    const offset = Math.max(0, st.size - 8 * 1024 * 1024), buffer = Buffer.alloc(st.size - offset);
+    const offset = Math.max(0, st.size - NOTICE_TAIL_BYTES), buffer = Buffer.alloc(st.size - offset);
     readSync(fd, buffer, 0, buffer.length, offset);
     const rows = buffer.toString().split('\n').flatMap(line => { if (!line.includes('"user"')) return []; try { const row: unknown = JSON.parse(line); return row && typeof row === 'object' && !Array.isArray(row) ? [row as Record<string, unknown>] : []; } catch { return []; } });
-    const textOf = (row: Record<string, unknown>): string | null => {
-      const content = (row['message'] as { content?: unknown } | undefined)?.content;
-      return typeof content === 'string' ? content : Array.isArray(content) && content.every(c => c?.type === 'text' && typeof c.text === 'string') ? content.map(c => c.text).join('\n') : null;
-    };
     if (rows.some(row => isHostNoticeRow(row) && row['sessionId'] === input.session_id && (row['promptId'] === input.prompt_id || row['uuid'] === input.prompt_id) && textOf(row) === input.prompt)) return { notice: true, basis: 'transcript_row' };
     // The receipt is the host's tool_result row for the launching call: Agent `agentId`, background Bash `backgroundTaskId`,
     // Monitor `taskId`. A Monitor event names no call, so only a Monitor receipt can launch it.
@@ -77,13 +80,50 @@ export const noticeClaim = (prompt: string): string | null => {
   return envelope && (envelope.tool === null ? `${envelope.task} ${createHash('sha256').update(prompt).digest('hex')}` : `${envelope.task} ${envelope.tool} ${envelope.status}`);
 };
 
+/** #427: the launch a killed notice names: exactly one task, its launching tool call, status killed. */
+export const killedTarget = (prompt: string): { agent_id: string; tool_use_id: string } | null => {
+  const envelope = noticeEnvelope(prompt);
+  return envelope?.status === 'killed' && envelope.tool !== null ? { agent_id: envelope.task, tool_use_id: envelope.tool } : null;
+};
+
 /**
  * #281: the host's killed notice for an execution a native TaskStop just ended. Its hook runs before its row, so
- * taskNoticeVerdict cannot prove it; the recorded stop can. Exactly one task, its launching tool call, status killed.
+ * taskNoticeVerdict cannot prove it; the recorded stop can.
  */
 export const isStopNotice = (prompt: string, stop: { agent_id: string; tool_use_id: string }): boolean => {
-  const envelope = noticeEnvelope(prompt);
-  return envelope?.task === stop.agent_id && envelope.tool === stop.tool_use_id && envelope.status === 'killed';
+  const target = killedTarget(prompt);
+  return target?.agent_id === stop.agent_id && target.tool_use_id === stop.tool_use_id;
+};
+
+/**
+ * #427: the launches the host's own notice rows in this session's transcript report killed. A worker stopped outside the
+ * session's tools (on screen) gets no TaskStop and no final message, so this row can be its only end. Only the host
+ * writes such a row (isHostNoticeRow); a person's copy of the XML never is one. The row follows its notice's hook, so
+ * this proves a stop from the next hook on.
+ */
+export const killedLaunches = <L extends { agent_id: string; tool_use_id: string }>(input: HookInput, launches: readonly L[]): L[] => {
+  const killed = new Set<L>();
+  if (!input.session_id || !input.transcript_path || !launches.length) return [];
+  let fd: number | undefined;
+  try {
+    fd = openSync(input.transcript_path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd); if (!st.isFile()) return [];
+    const offset = Math.max(0, st.size - NOTICE_TAIL_BYTES), buffer = Buffer.alloc(st.size - offset);
+    readSync(fd, buffer, 0, buffer.length, offset);
+    const text = buffer.toString();
+    const wanted = launches.filter(l => text.includes(`<task-id>${l.agent_id}</task-id>`));
+    if (!wanted.length) return [];
+    for (const line of text.split('\n')) {
+      if (!line.includes('<status>killed</status>')) continue;
+      let row: unknown;
+      try { row = JSON.parse(line); } catch { continue; }
+      if (!isHostNoticeRow(row) || (row as Record<string, unknown>)['sessionId'] !== input.session_id) continue;
+      const body = textOf(row as Record<string, unknown>);
+      if (body !== null) for (const l of wanted) if (isStopNotice(body, l)) killed.add(l);
+    }
+    return [...killed];
+  } catch { return []; }
+  finally { if (fd !== undefined) closeSync(fd); }
 };
 
 /** #416: the host's own bounds for a background task id and its kind and status words. */

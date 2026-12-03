@@ -3,7 +3,7 @@ import { prepareDispatchAllocation, selectedDispatchPair, type DispatchAllocatio
 import { ISOLATION_NOTE, OWNED_AGENT_PROFILES } from './agents.js';
 import type { PairOffer, PairPatch } from './router-selection.js';
 import { integratedClaudePlugin } from './claude-setup.js';
-import { backgroundTaskBriefs, backgroundWait, claudeTerminal, dispatchMarker, isStopNotice, noticeClaim, taskNoticeVerdict, type NoticeBasis } from './claude-background.js';
+import { backgroundTaskBriefs, backgroundWait, claudeTerminal, dispatchMarker, isStopNotice, killedLaunches, killedTarget, noticeClaim, taskNoticeVerdict, type NoticeBasis } from './claude-background.js';
 import { observedDelegationPrices } from './delegation-prices.js';
 import { createHash, randomUUID } from 'node:crypto';
 import { realpathSync } from 'node:fs';
@@ -279,6 +279,9 @@ export const BACKGROUND_ACTIVITY_MS = 15_000;
 
 /** L7: below this, a provider call cannot plausibly finish, so it is not started. */
 const MIN_NETWORK_MS = 250;
+
+/** What proved a background execution stopped: a native TaskStop, or the host's killed notice or its row (#427). */
+type StopBasis = 'task_stop' | 'killed_notice' | 'notice_row';
 
 /**
  * Event dispatch (V5). UserPromptSubmit: Gate A and the job generation. PreToolUse: owned dispatch validation,
@@ -586,7 +589,7 @@ export const runHook = async (deps: HookDeps): Promise<HookResult> => {
     return skip();
   };
 
-  const backgroundResult = async (owner: { gen: JobGeneration; id: string; r: Reservation }, observed: { completed: boolean; cancelled?: boolean; text: string; model: string | null }, agentId: string): Promise<HookResult> => {
+  const backgroundResult = async (owner: { gen: JobGeneration; id: string; r: Reservation }, observed: { completed: boolean; cancelled?: boolean; text: string; model: string | null }, agentId: string, stopBasis?: StopBasis): Promise<HookResult> => {
     const sessionId = input.session_id!;
     const status = observed.cancelled ? 'cancelled' : observed.completed ? 'completed' : 'failed';
     const verdict_reason = observed.cancelled ? 'worker_cancelled' : observed.completed ? null : 'worker_failed';
@@ -602,7 +605,7 @@ export const runHook = async (deps: HookDeps): Promise<HookResult> => {
           requested_model: r.allocation_pair?.model ?? null, observed_model: observed.model, root_effort: null, recorded_at: new Date().toISOString() };
         return settleBackground({ ...release(g, owner.id), receipts: [...g.receipts, receipt] }, settled);
       }) } : null);
-      trace?.write('background_terminal', { ...base, execution_prompt_id: owner.gen.prompt_id, tool_use_id: owner.id, agent_id: agentId, orphaned: true, accepted: false, status, verdict_reason });
+      trace?.write('background_terminal', { ...base, execution_prompt_id: owner.gen.prompt_id, tool_use_id: owner.id, agent_id: agentId, orphaned: true, accepted: false, status, verdict_reason, ...(stopBasis ? { stop_basis: stopBasis } : {}) });
       return skip();
     }
     const event: HookInput = { hook_event_name: 'PostToolUse', session_id: sessionId, ...(owner.gen.prompt_id === null ? {} : { prompt_id: owner.gen.prompt_id }), ...(input.transcript_path ? { transcript_path: input.transcript_path } : {}), ...(input.cwd === undefined ? {} : { cwd: input.cwd }),
@@ -617,7 +620,7 @@ export const runHook = async (deps: HookDeps): Promise<HookResult> => {
       if (own(current.active, owner.id)?.background_execution?.token !== owner.r.background_execution?.token) current = settleBackground(current, settled);
       return current === prev.current ? null : { ...prev, current };
     });
-    trace?.write('background_terminal', { ...base, execution_prompt_id: owner.gen.prompt_id, tool_use_id: owner.id, agent_id: agentId, task_id: owner.r.task_id, status, verdict_reason });
+    trace?.write('background_terminal', { ...base, execution_prompt_id: owner.gen.prompt_id, tool_use_id: owner.id, agent_id: agentId, task_id: owner.r.task_id, status, verdict_reason, ...(stopBasis ? { stop_basis: stopBasis } : {}) });
     return skip();
   };
 
@@ -730,27 +733,40 @@ export const runHook = async (deps: HookDeps): Promise<HookResult> => {
     const response = isRecord(input.tool_response) ? input.tool_response : null;
     const taskId = response?.['task_id'];
     if (!input.session_id || typeof taskId !== 'string' || response?.['task_type'] !== 'local_agent' || typeof response['message'] !== 'string' || !response['message'].startsWith(`Successfully stopped task: ${taskId} (`) || !isRecord(input.tool_input) || input.tool_input['task_id'] !== taskId) return skip();
-    const state = readJob(deps.env, input.session_id);
+    return stopExecution(taskId, null, 'task_stop');
+  };
+
+  /**
+   * A background execution the host stopped. Its SubagentStop reports no end, so the stop is the end: a native TaskStop
+   * here (`task_stop`, naming only the task), or, for a worker stopped outside this session's tools such as on screen
+   * (#427), the host's killed notice once proven the host's (`killed_notice`) or its host row in the transcript
+   * (`notice_row`). A notice names the launching call as well, and only that launch is stopped.
+   */
+  const stopExecution = async (taskId: string, toolUseId: string | null, basis: StopBasis): Promise<HookResult> => {
+    const sessionId = input.session_id!;
+    const state = readJob(deps.env, sessionId);
     if (!state.ok || !state.value) return skip('no_state');
-    const owners = [state.value.current, ...state.value.history].flatMap(gen => Object.entries(gen.active).flatMap(([id, r]) => r.background_execution?.agent_id === taskId ? [{ gen, id, r }] : []));
-    if (!owners.length) return cancelAfterTerminal(state.value, taskId);
+    const owners = [state.value.current, ...state.value.history].flatMap(gen => Object.entries(gen.active).flatMap(([id, r]) => r.background_execution?.agent_id === taskId && (toolUseId === null || id === toolUseId) ? [{ gen, id, r }] : []));
+    if (!owners.length) return cancelAfterTerminal(state.value, taskId, toolUseId);
     if (owners.length !== 1) return skip();
     const owner = owners[0]!;
-    const result = await backgroundResult(owner, { completed: false, cancelled: true, text: '', model: owner.r.background_execution!.resolved_model }, taskId);
-    // The host then queues a killed notice for this execution; its record lets that notice settle here, not open a new job.
+    const result = await backgroundResult(owner, { completed: false, cancelled: true, text: '', model: owner.r.background_execution!.resolved_model }, taskId, basis);
+    // After a TaskStop the host queues a killed notice for this execution; its record lets that notice settle here, not open a new job.
     const stop = { agent_id: taskId, tool_use_id: owner.id };
     const mark = (gen: JobGeneration): JobGeneration => sameGeneration(gen, owner.gen) ? { ...gen, background_stopped: [...(gen.background_stopped ?? []), stop] } : gen;
-    updateJob(deps.env, input.session_id, prev => prev ? { ...prev, current: { ...mark(prev.current), ...(sameGeneration(prev.current, owner.gen) && Object.keys(prev.current.active).length === 0 ? { outcome: 'incomplete' as const } : {}) }, history: prev.history.map(mark) } : null);
+    updateJob(deps.env, sessionId, prev => prev ? { ...prev, current: { ...mark(prev.current), ...(sameGeneration(prev.current, owner.gen) && Object.keys(prev.current.active).length === 0 ? { outcome: 'incomplete' as const } : {}) }, history: prev.history.map(mark) } : null);
     return result;
   };
 
   /**
-   * #416: a native TaskStop of a worker whose execution already has its verdict. The verdict stands; the stop is recorded,
-   * and the host's killed notice for it is settled here rather than taken as a person's prompt.
+   * #416: a stop of a worker whose execution already has its verdict (a native TaskStop, or #427 the killed notice of a
+   * stop on screen). The verdict stands; the stop is recorded, and the host's killed notice for it is settled here rather
+   * than taken as a person's prompt.
    */
-  const cancelAfterTerminal = (state: JobState, taskId: string): HookResult => {
+  const cancelAfterTerminal = (state: JobState, taskId: string, toolUseId: string | null): HookResult => {
     const sessionId = input.session_id!;
-    const hit = [state.current, ...state.history].flatMap(gen => (gen.background_settled ?? []).filter(s => s.agent_id === taskId && !s.stopped).map(s => ({ gen, s })));
+    // A notice for a launch a stop already ended is that stop's own notice, not a second stop.
+    const hit = [state.current, ...state.history].flatMap(gen => (gen.background_settled ?? []).filter(s => s.agent_id === taskId && (toolUseId === null || s.tool_use_id === toolUseId && s.status !== 'cancelled') && !s.stopped).map(s => ({ gen, s })));
     if (hit.length !== 1) return skip();
     const { gen, s } = hit[0]!;
     let marked = false;
@@ -769,6 +785,14 @@ export const runHook = async (deps: HookDeps): Promise<HookResult> => {
     return skip();
   };
 
+  // #427: a worker stopped on screen ends with no SubagentStop and no TaskStop; the host's killed notice row is its end.
+  // Read at the root's prompt, Stop and Agent calls -- the boundaries a stale reservation blocks -- not at every tool call.
+  if (input.session_id && input.transcript_path && !caller.agent_id && !caller.agent_type && !deps.host &&
+      (input.hook_event_name === 'UserPromptSubmit' || input.hook_event_name === 'Stop' || input.hook_event_name === 'PreToolUse' && input.tool_name === 'Agent')) {
+    const state = readJob(deps.env, input.session_id);
+    const launches = state.ok && state.value ? [state.value.current, ...state.value.history].flatMap(gen => Object.entries(gen.active).flatMap(([id, r]) => r.background_execution?.agent_id ? [{ agent_id: r.background_execution.agent_id, tool_use_id: id }] : [])) : [];
+    for (const launch of killedLaunches(input, launches)) await stopExecution(launch.agent_id, launch.tool_use_id, 'notice_row');
+  }
   // Some native models persist their final text without stop_reason. The later, host-authored
   // completion notification still proves termination; reconcile it before admission/dispatch.
   if (input.session_id && input.transcript_path && ['UserPromptSubmit', 'PreToolUse', 'Stop'].includes(input.hook_event_name)) {
@@ -811,6 +835,13 @@ export const runHook = async (deps: HookDeps): Promise<HookResult> => {
   if (input.hook_event_name === 'SubagentStop') return backgroundStop();
   if (input.hook_event_name === 'PostToolUse' && input.tool_name === 'TaskStop') return backgroundCancel();
   if (input.hook_event_name === 'PostToolUse') { const launch = backgroundLaunch(); if (launch) return launch; }
+  // #427: the killed notice of a worker stopped on screen is that worker's end, once proven the host's (#281). Its row is
+  // written after this hook, so the notice itself settles it here; a TaskStop's notice was settled by the TaskStop. A
+  // person's exact copy that arrives first is taken as the notice (JG-281-01) and so ends the launch it names.
+  if (input.hook_event_name === 'UserPromptSubmit' && input.session_id && !caller.agent_id && !caller.agent_type && isTaskNotice() && taskNotice!.basis !== 'task_stop') {
+    const target = killedTarget(input.prompt ?? '');
+    if (target) await stopExecution(target.agent_id, target.tool_use_id, 'killed_notice');
+  }
   if (input.hook_event_name === 'UserPromptSubmit' && !sameTurn()) { const response = interactivePrompt(); if (response) return response; }
 
   const mode: RoutingMode = rawMode;

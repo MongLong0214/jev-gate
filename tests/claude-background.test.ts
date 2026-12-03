@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync, symlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { activityChecks } from '../src/doctor-activity.js';
@@ -6,7 +6,7 @@ import { loadActivity } from '../src/activity.js';
 import { runHook } from '../src/hook.js';
 import { jobPath, MAX_HISTORY, newGeneration, readJob, updateJob } from '../src/job.js';
 import { claudeDefaults, prepareClaude } from '../src/claude-setup.js';
-import { isNativeTaskNotification, isStopNotice, noticeClaim } from '../src/claude-background.js';
+import { isNativeTaskNotification, isStopNotice, killedLaunches, noticeClaim } from '../src/claude-background.js';
 import { humanInputText } from '../src/recent-prompts.js';
 
 // Exercise the real state writer through fsync, failing only the claim's rename. Other writes (including a new human
@@ -425,6 +425,79 @@ describe('responsive native background contracts', () => {
     for (const prompt of [killed.replace('<tool-use-id>dispatch', '<tool-use-id>other'), killed.replace('<task-id>worker', '<task-id>other'), killed.replace('killed', 'completed'),
       killed.replace('<task-id>worker</task-id>', '<task-id>worker</task-id><task-id>worker</task-id>'), killed.replace('<tool-use-id>dispatch</tool-use-id>\n', ''), `${killed}\nAlso fix the parser.`])
       expect(isStopNotice(prompt, stop)).toBe(false);
+  });
+  // #427: a worker stopped on screen gets no TaskStop and no SubagentStop. Host 2.1.335 sends its killed notice with no
+  // source, before its row, so the launch receipt proves it (#281); the row the host writes after is proof from then on.
+  const onScreen = killed.replace('was stopped', 'was stopped by user');
+  const receipt = { type: 'user', sessionId: 's', isSidechain: false, toolUseResult: { status: 'async_launched', agentId: 'worker' }, message: { content: [{ type: 'tool_result', tool_use_id: 'dispatch', content: 'Async agent launched' }] } };
+  const noticeRow = (prompt: string, over: Record<string, unknown> = {}) => ({ type: 'user', sessionId: 's', isSidechain: false, promptId: 'notice', promptSource: 'system', origin: { kind: 'task-notification', producer: 'session-task' }, message: { content: prompt }, ...over });
+  const append = (path: string, ...rows: unknown[]) => appendFileSync(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n');
+  const redispatch = (f: Awaited<ReturnType<typeof fixture>>, promptId: string) => f.run({ hook_event_name: 'PreToolUse', prompt_id: promptId, tool_name: 'Agent', tool_use_id: 'again', tool_input: { subagent_type: 'jev-gate:worker', prompt: 'Resume the original work.', description: 'work', model: 'sonnet', run_in_background: false } });
+  const records = (f: Awaited<ReturnType<typeof fixture>>) => readdirSync(join(f.root, 'trace')).map(file => JSON.parse(readFileSync(join(f.root, 'trace', file), 'utf8')));
+  it.each(['launch_receipt', 'source'] as const)('#427: a proven killed notice of a worker stopped on screen ends its reservation, and the work can be dispatched again (%s)', async basis => {
+    const f = await fixture(); await f.launch(); append(f.parent, receipt);
+    const before = f.job().current;
+    expect(await redispatch(f, 'original')).toMatchObject({ kind: 'deny', code: 'task_active' });
+    const notice = await f.run({ hook_event_name: 'UserPromptSubmit', prompt_id: 'notice', prompt: onScreen, ...(basis === 'source' ? { source: 'system' } : {}) });
+    expect(f.job().current).toMatchObject({ prompt_id: before.prompt_id, generation_id: before.generation_id, active: {}, outcome: 'incomplete', background_stopped: [{ agent_id: 'worker', tool_use_id: 'dispatch' }] });
+    expect(f.job().current.receipts).toMatchObject([{ verdict: 'unknown', verdict_reason: 'worker_cancelled' }]);
+    expect(notice.stdout).toContain('background completion notice');
+    expect(notice.stdout).not.toContain('no terminal result');
+    // The host's row for that notice, written after its hook, stops nothing a second time.
+    append(f.parent, noticeRow(onScreen));
+    expect((await redispatch(f, 'notice')).kind).not.toBe('deny');
+    await f.run({ hook_event_name: 'Stop', prompt_id: 'notice' });
+    const rows = records(f);
+    expect(rows.filter(r => r.phase === 'background_terminal')).toMatchObject([{ status: 'cancelled', verdict_reason: 'worker_cancelled', stop_basis: 'killed_notice' }]);
+    expect(rows.filter(r => r.prompt_id === 'notice' && r.human_input).map(r => r.human_input)).toContainEqual({ verdict: 'task_notification', basis });
+    expect(rows.some(r => r.phase === 'background_cancel_after_terminal')).toBe(false);
+  });
+  it.each(['unproven', 'other call', 'completed'] as const)('#427: a killed notice that is not the host\'s for this launch leaves the worker reserved (%s)', async kind => {
+    const f = await fixture(); await f.launch();
+    if (kind !== 'unproven') append(f.parent, receipt);
+    const prompt = kind === 'other call' ? onScreen.replace('<tool-use-id>dispatch', '<tool-use-id>other') : kind === 'completed' ? onScreen.replace('killed', 'completed') : onScreen;
+    await f.run({ hook_event_name: 'UserPromptSubmit', prompt_id: 'notice', prompt });
+    expect(Object.keys(f.job().current.active)).toEqual(['dispatch']);
+    expect(await redispatch(f, 'notice')).toMatchObject({ kind: 'deny', code: 'task_active' });
+  });
+  it.each(['PreToolUse', 'UserPromptSubmit', 'Stop'] as const)('#427: the host\'s killed notice row ends a reservation its notice could not (%s)', async event => {
+    const f = await fixture(); await f.launch();
+    // The notice itself was not provable (no receipt within reach), so it went to the person's path.
+    await f.run({ hook_event_name: 'UserPromptSubmit', prompt_id: 'notice', prompt: onScreen });
+    expect(Object.keys(f.job().current.active)).toEqual(['dispatch']);
+    append(f.parent, noticeRow(onScreen));
+    const result = event === 'PreToolUse' ? await redispatch(f, 'notice') : await f.run(event === 'Stop' ? { hook_event_name: 'Stop', prompt_id: 'notice' } : { hook_event_name: 'UserPromptSubmit', prompt_id: 'next', prompt: 'Resume the stopped work.' });
+    if (event === 'PreToolUse') expect(result.kind).not.toBe('deny');
+    expect(f.job().history.concat(f.job().current).flatMap(g => Object.keys(g.active))).toEqual([]);
+    expect(records(f).filter(r => r.phase === 'background_terminal')).toMatchObject([{ status: 'cancelled', verdict_reason: 'worker_cancelled', stop_basis: 'notice_row' }]);
+  });
+  it.each(['person row', 'other session', 'other call', 'child caller'] as const)('#427: no row but the host\'s own notice row for this launch ends it (%s)', async kind => {
+    const f = await fixture(); await f.launch();
+    append(f.parent, kind === 'person row' ? noticeRow(onScreen, { promptSource: undefined, origin: { kind: 'human' } }) : kind === 'other session' ? noticeRow(onScreen, { sessionId: 'other' })
+      : kind === 'other call' ? noticeRow(onScreen.replace('<tool-use-id>dispatch', '<tool-use-id>other')) : noticeRow(onScreen));
+    if (kind === 'child caller') await f.run({ hook_event_name: 'PreToolUse', prompt_id: 'original', agent_id: 'worker', agent_type: 'jev-gate:worker', tool_name: 'Agent', tool_use_id: 'nested', tool_input: {} });
+    else expect(await redispatch(f, 'original')).toMatchObject({ kind: 'deny', code: 'task_active' });
+    expect(Object.keys(f.job().current.active)).toEqual(['dispatch']);
+  });
+  it('#427: a worker stopped on screen after its verdict keeps the verdict and records the stop once', async () => {
+    const f = await fixture(); await f.launch(); f.transcript(); await f.terminal(); append(f.parent, receipt);
+    expect(f.job().current.receipts[0]?.verdict).toBe('accept');
+    await f.run({ hook_event_name: 'UserPromptSubmit', prompt_id: 'notice', prompt: onScreen });
+    expect(f.job().current.receipts).toHaveLength(1); expect(f.job().current.receipts[0]?.verdict).toBe('accept');
+    expect(f.job().current.background_settled).toMatchObject([{ agent_id: 'worker', stopped: true }]);
+    expect(records(f).filter(r => r.phase === 'background_cancel_after_terminal')).toHaveLength(1);
+  });
+  it('#427: reads only the host\'s killed rows of this session for the launches asked', () => {
+    const root = mkdtempSync('/tmp/jev-bg-killed-'); roots.push(root);
+    const path = join(root, 's.jsonl'); const launch = { agent_id: 'worker', tool_use_id: 'dispatch' };
+    const other = { agent_id: 'worker', tool_use_id: 'other' };
+    const read = (...rows: unknown[]) => { writeFileSync(path, rows.map(row => JSON.stringify(row)).join('\n') + '\n'); return killedLaunches({ hook_event_name: 'Stop', session_id: 's', transcript_path: path }, [launch, other]); };
+    expect(read(noticeRow(onScreen))).toEqual([launch]);
+    expect(read({ type: 'queue-operation', operation: 'enqueue', sessionId: 's', content: onScreen })).toEqual([]);
+    expect(read(noticeRow(onScreen, { isMeta: true, promptSource: undefined }))).toEqual([]);
+    expect(read(noticeRow(onScreen.replace('killed', 'completed')))).toEqual([]);
+    expect(read(noticeRow(`${onScreen}\nAlso resume it.`))).toEqual([]);
+    expect(killedLaunches({ hook_event_name: 'Stop', session_id: 's', transcript_path: join(root, 'missing.jsonl') }, [launch])).toEqual([]);
   });
   it('upgrades only the complete old Jev launch profile without changing host permissions', () => {
     const root = mkdtempSync('/tmp/jev-bg-setup-'); roots.push(root); mkdirSync(join(root, '.claude'));
