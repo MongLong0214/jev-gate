@@ -85,6 +85,8 @@ export const workerTraceData = (phase: string, body: Record<string, unknown>): R
   }
   if ('verdict' in body) out['verdict'] = ['accept', 'incomplete', 'invalid', 'unknown', 'rework', 'replan'].includes(String(body['verdict'])) ? body['verdict'] : 'unknown';
   if ('status' in body) out['status'] = ['completed', 'failed', 'cancelled', 'interrupted', 'async_launched', 'running'].includes(String(body['status'])) ? body['status'] : 'unknown';
+  // #427: what proved a background stop (src/hook.ts `StopBasis`).
+  if ('stop_basis' in body) out['stop_basis'] = ['task_stop', 'killed_notice', 'notice_row'].includes(String(body['stop_basis'])) ? body['stop_basis'] : null;
   if ('verdict_reason' in body) out['verdict_reason'] = verdictReason(String(body['verdict']), body['verdict_reason'])?.[0] ?? null;
   if ('failure_category' in body) out['failure_category'] = CODEX_FAILURE_CATEGORIES.includes(body['failure_category'] as typeof CODEX_FAILURE_CATEGORIES[number]) ? body['failure_category'] : 'worker_failed';
   if ('error_first_line' in body) {
