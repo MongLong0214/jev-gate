@@ -173,6 +173,13 @@ export const frontmatterModel = (text: string, absent = 'inherit'): string | nul
   return model || absent;
 };
 
+/** The `name:` an agent file declares, unquoted; null when it declares none or cannot be parsed. */
+export const frontmatterName = (text: string): string | null => {
+  const { fields, error } = parseFrontmatter(text);
+  if (error) return null;
+  return fields['name']?.replace(/^(["'])(.*)\1$/, '$2').trim() || null;
+};
+
 /**
  * A boolean environment value as Claude Code reads one (2.1.304, its `CLAUDE_CODE_SUBAGENT_MODEL_FORCE` among them):
  * `1`, `true`, `yes` or `on` in any case, trimmed; anything else is off. Core and the Router both read this one parse.

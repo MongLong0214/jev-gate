@@ -9,7 +9,7 @@ import { frontierConfigPath, parseFrontierRouting } from '../../../src/frontier-
 import { createRecorder, createRecordingState, type RecordingState } from './recording.js';
 import { ROUTER_OBSERVATION_PROCESS_MS, type RouterObservation } from '../../../src/router-observation.js';
 import { childStepContext } from '../../../src/router-child-context.js';
-import { currentClaudeModel, factsOf, frontmatterEdits, frontmatterModel, hostFlag } from './models.js';
+import { currentClaudeModel, factsOf, frontmatterEdits, frontmatterModel, frontmatterName, hostFlag } from './models.js';
 
 const set = (v: string | undefined): boolean => v !== undefined && v.trim() !== '';
 /**
@@ -40,20 +40,61 @@ const installedKey = async ($: EngineInterface): Promise<string | undefined> => 
 };
 
 
-/** The file a custom agent type runs from, or null when there is none or it cannot be read. */
+const AGENT_FILE_MAX_BYTES = 256 * 1024;
+/** The host's record of installed plugins; a larger file is not the one looked for here. */
+const PLUGIN_REGISTRY_MAX_BYTES = 1024 * 1024;
+
+/** One agent file's text: undefined when there is no file at `path`, null when what is there cannot be read as one. */
+const agentText = async ($: EngineInterface, path: string): Promise<string | null | undefined> => {
+  try {
+    if (!await $.fs.exists(path)) return undefined;
+    const stat = await $.fs.stat(path);
+    return stat.kind === 'file' && stat.size <= AGENT_FILE_MAX_BYTES ? await $.fs.read(path) : null;
+  } catch { return null; }
+};
+
+/**
+ * A plugin's agent `<plugin>:<name>` runs from `agents/<name>.md` in an install of its plugin this session loads: the
+ * user's, or a project install for this session's directory, as the host's `plugins/installed_plugins.json` lists
+ * them. Installs whose files differ, a file that names another agent, or no file leave it unread.
+ */
+const pluginAgentFile = async ($: EngineInterface, plugin: string, name: string, user: string, root: string): Promise<string | null> => {
+  try {
+    const registry = `${user}/plugins/installed_plugins.json`;
+    if (!await $.fs.exists(registry)) return null;
+    const stat = await $.fs.stat(registry);
+    if (stat.kind !== 'file' || stat.size > PLUGIN_REGISTRY_MAX_BYTES) return null;
+    const plugins: unknown = (JSON.parse(await $.fs.read(registry)) as { plugins?: unknown } | null)?.plugins;
+    if (typeof plugins !== 'object' || plugins === null) return null;
+    const dirs = new Set<string>();
+    for (const [key, installs] of Object.entries(plugins)) {
+      if (key.split('@')[0] !== plugin || !Array.isArray(installs)) continue;
+      for (const install of installs as Array<{ scope?: unknown; installPath?: unknown; projectPath?: unknown } | null>)
+        if (typeof install?.installPath === 'string' && (install.scope === 'user' || install.projectPath === root)) dirs.add(install.installPath);
+    }
+    const texts = new Set<string>();
+    for (const dir of dirs) {
+      const text = await agentText($, `${dir}/agents/${name}.md`);
+      if (text === null) return null;
+      if (text !== undefined) texts.add(text);
+    }
+    const [text] = texts;
+    return texts.size === 1 && text !== undefined && (frontmatterName(text) ?? name) === name ? text : null;
+  } catch { return null; }
+};
+
+/** The file a custom or plugin agent type runs from, or null when there is none or it cannot be read. */
 const agentFile = async ($: EngineInterface, type: string): Promise<string | null> => {
-  // A plugin's agent (`plugin:name`) is defined by its plugin, never by a file under these directories.
-  if (!/^[\w-]+$/.test(type)) return null;
+  const plugin = /^([\w-]+):([\w-]+)$/.exec(type);
+  if (!plugin && !/^[\w-]+$/.test(type)) return null;
   const [root, configDir, home] = await Promise.all([$.session.root(), $.env.get('CLAUDE_CONFIG_DIR'), $.env.get('HOME')]);
   const user = configDir?.trim() ? configDir : home ? `${home}/.claude` : undefined;
+  // A plugin's agent is defined by its plugin, never by a file under the agents directories below.
+  if (plugin) return user ? pluginAgentFile($, plugin[1]!, plugin[2]!, user, root) : null;
   // The project's definition wins over the user's of the same name, as the host loads them.
   for (const dir of [`${root}/.claude/agents`, ...(user ? [`${user}/agents`] : [])]) {
-    const path = `${dir}/${type}.md`;
-    try {
-      if (!await $.fs.exists(path)) continue;
-      const stat = await $.fs.stat(path);
-      return stat.kind === 'file' && stat.size <= 256 * 1024 ? await $.fs.read(path) : null;
-    } catch { return null; }
+    const text = await agentText($, `${dir}/${type}.md`);
+    if (text !== undefined) return text;
   }
   return null;
 };
