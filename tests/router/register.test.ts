@@ -167,7 +167,7 @@ describe('register', () => {
     expect(offered).toBe(enabled);
   });
 
-  it('reads a custom agent\'s model from the project file first, then the user agents directory, never for a plugin agent', async () => {
+  it('reads a custom agent\'s model from the project file first, then the user agents directory, never there for a plugin agent', async () => {
     const run = async (subagentType: string, files: Record<string, string>) => {
       const host = fakeHost({ env: { TYPESAFE_API_KEY: FAKE_KEY, CLAUDE_CONFIG_DIR: '/cfg' }, files });
       Object.assign(host.$.session, { root: async () => '/proj' });
@@ -188,6 +188,52 @@ describe('register', () => {
     expect(project.read).toEqual(['/proj/.claude/agents/guardian.md']);
     expect(project.logs).toContain('"from":"claude-haiku-5-5"');
     expect((await run('someone:guardian', {})).read).toEqual([]);
+  });
+
+  it('reads a plugin agent\'s model from its plugin\'s install: the user\'s or this project\'s, only when they agree', async () => {
+    const REGISTRY = '/cfg/plugins/installed_plugins.json';
+    const USER = '/cfg/plugins/cache/market/sec/1.0.0', PROJECT = '/cfg/plugins/cache/market/sec/0.9.0';
+    const registry = (installs: unknown[]) => JSON.stringify({ version: 2, plugins: { 'sec@market': installs, 'other@market': [{ scope: 'user', installPath: '/cfg/plugins/cache/market/other/1.0.0' }] } });
+    const agent = (model: string, name = 'researcher') => `---\nname: ${name}\nmodel: ${model}\ntools: Read, Grep\n---\nResearch.\n`;
+    const run = async (files: Record<string, string>) => {
+      const host = fakeHost({ env: { TYPESAFE_API_KEY: FAKE_KEY, CLAUDE_CONFIG_DIR: '/cfg' }, files });
+      Object.assign(host.$.session, { root: async () => '/proj' });
+      const read: string[] = [];
+      const exists = host.$.fs.exists;
+      host.$.fs.exists = async (path: string) => { read.push(path); return exists(path); };
+      let asked: string | undefined;
+      const hooks = await registered({ enabled: true, routeMainEffort: false, routeMainModel: false });
+      await hooks.get('agent.spawn')?.(host.$, { ...SPAWN, subagentType: 'sec:researcher', provider: { plugin: 'sec', tier: 'append' } }, withSignal(async (e: { model?: string }) => { asked = e.model; return { model: e.model ?? 'claude-opus-5-5' }; }));
+      return { asked, read: [...new Set(read.filter(r => r.includes('/agents/')))], logs: host.logs.join('\n') };
+    };
+    // An `inherit` agent is asked about from the parent's model, like a user agent's.
+    const inherit = await run({ [REGISTRY]: registry([{ scope: 'user', installPath: USER }]), [`${USER}/agents/researcher.md`]: agent('inherit') });
+    expect(inherit.read).toEqual([`${USER}/agents/researcher.md`]);
+    expect(inherit.logs).toContain('"model_asked":true');
+    expect(inherit.logs).toContain('"from":"claude-opus-5-5"');
+    expect(inherit.asked).toBe('claude-haiku-5-5');
+    // A declared model is its ceiling and its baseline; a project install for this directory counts.
+    const declared = await run({ [REGISTRY]: registry([{ scope: 'project', projectPath: '/proj', installPath: PROJECT }]), [`${PROJECT}/agents/researcher.md`]: agent('sonnet') });
+    expect(declared.logs).toContain('"from":"claude-sonnet-5-5"');
+    expect(declared.logs).toContain('"model_asked":true');
+    // Unread, the agent keeps its model as before: no install for this session, installs that differ, a file naming
+    // another agent, or no registry at all.
+    const unread = [
+      { [REGISTRY]: registry([{ scope: 'project', projectPath: '/elsewhere', installPath: PROJECT }]), [`${PROJECT}/agents/researcher.md`]: agent('inherit') },
+      { [REGISTRY]: registry([{ scope: 'user', installPath: USER }, { scope: 'local', projectPath: '/proj', installPath: PROJECT }]), [`${USER}/agents/researcher.md`]: agent('inherit'), [`${PROJECT}/agents/researcher.md`]: agent('opus') },
+      { [REGISTRY]: registry([{ scope: 'user', installPath: USER }]), [`${USER}/agents/researcher.md`]: agent('inherit', 'verifier') },
+      { [`${USER}/agents/researcher.md`]: agent('inherit') },
+      { [REGISTRY]: '{not json', [`${USER}/agents/researcher.md`]: agent('inherit') },
+    ];
+    for (const files of unread) {
+      const r = await run(files);
+      expect(r.asked).toBeUndefined();
+      expect(r.logs).not.toContain('"model_asked":true');
+    }
+    // Agreeing installs are one definition.
+    const agree = await run({ [REGISTRY]: registry([{ scope: 'user', installPath: USER }, { scope: 'project', projectPath: '/proj', installPath: PROJECT }]), [`${USER}/agents/researcher.md`]: agent('inherit'), [`${PROJECT}/agents/researcher.md`]: agent('inherit') });
+    expect(agree.read).toEqual([`${USER}/agents/researcher.md`, `${PROJECT}/agents/researcher.md`]);
+    expect(agree.logs).toContain('"model_asked":true');
   });
 
   it('routes a spawn through the host adapter with the environment key, sent only in the header', async () => {
