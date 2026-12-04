@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased — The Router asks about a plugin agent's model
+## v0.8.86 — 2026-12-04 — The Router asks about a plugin agent's model
 
 - A plugin's agent (`<plugin>:<name>`, for example `claude-security:scan-researcher`) was never asked about its model: the Router read a custom agent's file only from `.claude/agents` and the user's agents directory, so a plugin's agent read as `type_unverified` and kept its parent's model, with only its effort routed. It is now read from `agents/<name>.md` in its plugin's install that the session loads (the user's, or a project install for the session's directory, as the host's `plugins/installed_plugins.json` lists them) and is assessed as a user agent is: `inherit` or no `model:` is the parent's model, a declared model is its ceiling. Installs whose files differ, a file whose `name:` names another agent, a missing or unreadable registry or file keep the agent's model, as before. A plugin agent whose file declares `inherit` now also inherits the session's native model when the root runs on the Router's drift, as a user agent does. Jev Gate's own workers keep their Gate path.
 - Observed: over 30 hours to 2026-12-04 on this machine, 165 Claude Security plugin agents (130 `scan-researcher`, 35 `scan-verifier`, both `model: inherit`, `effort: xhigh`) ran on Opus for about 230 USD at list price; every one of their spawn records reads `model_asked: false` with one offered model. Measured: none. Whether Jev moves them off Opus is not known until they run.
