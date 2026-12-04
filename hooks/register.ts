@@ -33,6 +33,18 @@ export const OPTION_NAMES = {
   },
 } as const;
 
+/**
+ * Built-in tools a model calls only when a person, a slash command or a skill asks for one by name. While the engine
+ * lists one in the prompt, every request re-sends its schema; behind ToolSearch only its name goes, and the model
+ * loads it when asked. HarnessTax (arXiv 2612.05657, §6.2) finds definitions of tools the model never calls in every
+ * call's cost. Measured on Claude Code 2.1.336 (`claude -p`, Haiku): a fresh session's first request is 3,093 tokens
+ * smaller (41,126 to 38,033). None of these was called in this machine's 48 hours of transcripts to 2026-12-04.
+ */
+export const DEFERRED_BUILT_INS: ReadonlySet<string> = new Set([
+  'ReportFindings', 'ScheduleWakeup', 'SendFeedback', 'ShareOnboardingGuide', 'PushNotification', 'RemoteTrigger',
+  'CronCreate', 'CronDelete', 'CronList', 'DesignSync', 'PublishPlugin',
+]);
+
 const rename = (o: PluginOptions, names: Readonly<Record<string, string>>): PluginOptions =>
   Object.fromEntries(Object.entries(names).flatMap(([own, merged]) => (o[merged] === undefined ? [] : [[own, o[merged]]])));
 
@@ -54,6 +66,13 @@ export const register: Register = (on, options) => {
       await $.env.set('CLAUDE_PLUGIN_OPTION_ROUTERALLOWFABLE', String(router.ok && router.config.allowFable));
     } catch { /* Initialization cannot interrupt the host. Command hooks also resolve the shared key. */ }
     return next(e);
+  });
+
+  // A built-in the engine lists in front moves behind ToolSearch; every other tool keeps the engine's placement. The
+  // answer is the same for the whole session, so the prompt cache holds.
+  on('tool.describe', async (_$, e, next) => {
+    const described = await next(e);
+    return e.provider.plugin === 'engine' && DEFERRED_BUILT_INS.has(e.tool) && !described.isDeferred ? { ...described, isDeferred: true } : described;
   });
 
   const fallback = resolveConfig({ enabled: false, allowFable: false });
