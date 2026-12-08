@@ -5,7 +5,6 @@ import { anyRouting, resolveConfig } from './config.js';
 import type { HostPins, RouterEngine } from './router.js';
 import { createRouter } from './router.js';
 import { installedKeyPath, parseInstalledKey } from './key.js';
-import { frontierConfigPath, parseFrontierRouting } from '../../../src/frontier-routing.js';
 import { createRecorder, createRecordingState, type RecordingState } from './recording.js';
 import { ROUTER_OBSERVATION_PROCESS_MS, type RouterObservation } from '../../../src/router-observation.js';
 import { childStepContext } from '../../../src/router-child-context.js';
@@ -122,15 +121,6 @@ const engineOf = ($: EngineInterface, log: RouterEngine['log']): RouterEngine =>
     const result = await $.process.run(['node', path, await $.session.id(), agent ?? '', String(since), JSON.stringify(usage), String(until ?? Infinity)], { timeoutMs: ROUTER_OBSERVATION_PROCESS_MS });
     return result.exitCode === 0 ? JSON.parse(result.stdout) as RouterObservation | null : null;
   },
-  frontierEnabled: async () => {
-    try {
-      const path = frontierConfigPath(await $.env.get('HOME'), await $.env.get('XDG_CONFIG_HOME'), await $.env.get('JEV_GATE_CONFIG'));
-      if (!path || !await $.fs.exists(path)) return undefined;
-      const stat = await $.fs.stat(path);
-      if (stat.isLink || stat.kind !== 'file' || stat.size > 64 * 1024) return false;
-      return parseFrontierRouting(await $.fs.read(path));
-    } catch { return false; }
-  },
   fetch: (url, init) => $.http.fetch(url, init),
   sleep: (ms, signal) => $.clock.sleep(ms, { signal }),
   now: () => Date.now(),
@@ -218,12 +208,12 @@ const engineOf = ($: EngineInterface, log: RouterEngine['log']): RouterEngine =>
       ...(sonnet || api ? { sonnet: sonnet || (supports('sonnet') ? currentClaudeModel('sonnet') : 'claude-sonnet-5') } : {}),
       ...(haiku || api ? { haiku: haiku || (supports('haiku') ? currentClaudeModel('haiku') : 'claude-haiku-4-5') } : {}), ...(fable || api ? { fable: fable || currentClaudeModel('fable') } : {}) };
   },
-  dispatchPair: async (tool, model, allowFable, agent, eligible = true, token = '') => {
+  dispatchPair: async (tool, model, agent, eligible = true, token = '') => {
     // CLAUDE_PLUGIN_ROOT is injected into command hooks, not native Function Hooks. The host owns this path.
     const root = $.plugin.root;
     const path = root + '/dist/dispatch-policy.js';
     if (!await $.fs.exists(path)) return null; // Standalone Router has no owned Gate state.
-    const result = await $.process.run(['node', path, await $.session.id(), tool, model, String(allowFable), agent, String(eligible), token], { timeoutMs: 500 });
+    const result = await $.process.run(['node', path, await $.session.id(), tool, model, agent, String(eligible), token], { timeoutMs: 500 });
     const out = result.exitCode === 0 ? JSON.parse(result.stdout) : null;
     // Like a timeout, a failed or malformed answer is no answer: the Router denies and releases at its own boundary.
     if (!out || typeof out !== 'object') throw new Error('dispatch policy unavailable');

@@ -327,7 +327,7 @@ export const claudeDoctor = async (root: string, env: NodeJS.ProcessEnv, cwd: st
     const overrideKey = apiKeyOverride(keyEnv);
     if (overrideKey?.trim() && !validApiKey(overrideKey)) say('fail', 'Jev API key override has an invalid format (value hidden)', 'Correct or remove the explicit key override; it takes precedence over the private credential store.');
     const key = resolveApiKey(keyEnv); keyPresent = !!key;
-    say('info', 'Router automatic Fable default: off; active routerAllowFable is controlled by the host plugin options. Capabilities do not establish account access; missing response model/effort remains unknown.');
+    say('info', 'Router Fable: no option. Fable is a target only from a Fable baseline, so a lower session is never routed up to it, and a Fable session routes down as any other. Capabilities do not establish account access; missing response model/effort remains unknown.');
     say('info', `Router launch pins: model=${launch('ANTHROPIC_MODEL')?.trim() ? 'present' : 'absent'}; effort=${launch('CLAUDE_CODE_EFFORT_LEVEL')?.trim() ? 'present' : 'absent'} (values hidden; injector source unknown). Starting with /model or --model establishes a baseline, not a permanent routing pin.`);
     let installed = 'unknown'; try { const manifest = JSON.parse(readFileSync(join(root, '.claude-plugin/plugin.json'), 'utf8')); if (typeof manifest.version === 'string' && /^\d+\.\d+\.\d+$/.test(manifest.version)) installed = manifest.version; } catch { /* metadata unknown */ }
     say('info', `Router installed package=${installed}; loaded hook version=unknown to doctor. The active root record reports hook_version, host_version, incoming/effective effort, pins, candidate exclusions and selection threshold. Restart an already open host after updating; the installed manifest does not prove its loaded hook version.`);
@@ -366,7 +366,7 @@ export const claudeDoctor = async (root: string, env: NodeJS.ProcessEnv, cwd: st
   const inventory = await claudeModelInventory(env, cwd);
   const configured = loaded.ok ? OWNED_AGENT_PROFILES.map(profile => ({ model: loaded.config.models[profile.tier], effort: profile.effort as SymbolicEffort | null })) : [];
   for (const name of ['FAST', 'STANDARD', 'DEEP', 'FRONTIER']) { const model = env[`CLAUDE_PLUGIN_OPTION_ROUTER${name}MODEL`]; if (model?.trim()) configured.push({ model, effort: null }); }
-  const compatibility = claudeCompatibility(inventory, hostVersion, configured, env['CLAUDE_PLUGIN_OPTION_ROUTERALLOWFABLE'] === 'true');
+  const compatibility = claudeCompatibility(inventory, hostVersion, configured);
   report.checks.push(...compatibilityChecks(compatibility));
   report.group('models');
   if (!inventory.complete) say('warn', `Native Claude model inventory is incomplete or unavailable (${inventory.error ?? 'unknown'}); unsupported or unobserved capabilities remain unverified`);

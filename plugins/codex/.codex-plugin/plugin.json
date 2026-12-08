@@ -1,6 +1,6 @@
 {
   "name": "jev-gate",
-  "version": "0.8.87",
+  "version": "0.8.88",
   "license": "MIT",
   "interface": {
     "logo": "./assets/icon.png",

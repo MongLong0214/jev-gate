@@ -242,7 +242,7 @@ describe.skipIf(process.env['JEV_DASHBOARD_BROWSER_E2E'] !== '1')('dashboard Chr
   it('reads complete values and responds to actual patches within 100ms with no idle or layout motion (#330)',async()=>{
     const measurements:unknown[]=[];
     for(const [width,height]of [[1440,900],[1280,720],[390,844]]){
-      const initial=call('initial','router',91,{at:ago(5000),summary:'이전 모델 기록 · legacy_model',details:['loaded hook version 0.8.33 · 0123456789abcdef'],routing:{scope:'root',baseline:'gpt-6.1-sol',modelReason:'fable_disabled_by_config',effortReason:'selected'}},{choice:'gpt-6-luna · low'});
+      const initial=call('initial','router',91,{at:ago(5000),summary:'이전 모델 기록 · legacy_model',details:['loaded hook version 0.8.33 · 0123456789abcdef'],routing:{scope:'root',baseline:'gpt-6.1-sol',modelReason:'fable_above_baseline',effortReason:'selected'}},{choice:'gpt-6-luna · low'});
       const rs=[run('patch','codex',[initial])];push(rs);
       const p=await browser.newPage({viewport:{width:width!,height:height!}});p.on('pageerror',e=>errors.push(e.message));
       await p.addInitScript(observeShifts);
@@ -259,10 +259,10 @@ describe.skipIf(process.env['JEV_DASHBOARD_BROWSER_E2E'] !== '1')('dashboard Chr
       await p.goto(url);await p.waitForSelector('#stages button.st');await settle(p);
       for(const language of ['ko','en']){
         if(language==='en')await p.locator('#language').click();
-        expect(await stage(p,'router').locator('.sn .d').textContent()).not.toMatch(/legacy_model|fable_disabled_by_config|loaded.hook|0123456789abcdef/);
-        expect(await p.locator('#rc li:first-child .v').textContent()).not.toMatch(/legacy_model|fable_disabled_by_config|loaded.hook|0123456789abcdef/);
-        await go(p,'patch');const raw=p.locator('#step-detail details.raw');expect(await raw.getAttribute('open')).toBeNull();expect(await raw.textContent()).toContain('fable_disabled_by_config');
-        expect(await p.locator('#step-detail .kvl').first().textContent()).not.toMatch(/fable_disabled_by_config|0123456789abcdef/);
+        expect(await stage(p,'router').locator('.sn .d').textContent()).not.toMatch(/legacy_model|fable_above_baseline|loaded.hook|0123456789abcdef/);
+        expect(await p.locator('#rc li:first-child .v').textContent()).not.toMatch(/legacy_model|fable_above_baseline|loaded.hook|0123456789abcdef/);
+        await go(p,'patch');const raw=p.locator('#step-detail details.raw');expect(await raw.getAttribute('open')).toBeNull();expect(await raw.textContent()).toContain('fable_above_baseline');
+        expect(await p.locator('#step-detail .kvl').first().textContent()).not.toMatch(/fable_above_baseline|0123456789abcdef/);
         expect(await problems(p)).toEqual([]);await go(p,null);
       }
       // The views above were opened through the hash, which Chrome does not count as input; only the patch below is measured.

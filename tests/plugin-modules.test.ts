@@ -63,7 +63,7 @@ describe('the one plugin’s hooks module', () => {
     const env: Record<string, string | undefined> = { CLAUDE_CODE_FORK_SUBAGENT: '1' };
     const input = { cwd: '/r' };
     await hooks.get('session.start')!({ env: { get: async (name: string) => env[name], set: async (name: string, value: string | undefined) => { env[name] = value; } } }, input, async (e: unknown) => e);
-    expect(env).toEqual({ CLAUDE_CODE_FORK_SUBAGENT: '1', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0', TYPESAFE_API_KEY: 'fake-configured-key', CLAUDE_PLUGIN_OPTION_ROUTERALLOWFABLE: 'false' });
+    expect(env).toEqual({ CLAUDE_CODE_FORK_SUBAGENT: '1', CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '0', TYPESAFE_API_KEY: 'fake-configured-key' });
   });
 
   it('moves only the listed built-ins behind ToolSearch, whatever the options, and keeps every other placement', async () => {

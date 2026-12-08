@@ -14,7 +14,6 @@ describe('resolveConfig', () => {
     const c = ok({});
     expect(c).toMatchObject({
       enabled: true,
-      allowFable: false,
       routeSubagentModel: true,
       routeExplicitSpawnModel: true,
       routeSubagentEffort: true,

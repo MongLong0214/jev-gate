@@ -11,38 +11,37 @@ import { readJob } from '../../src/job.js';
 // Exercise the real Agent validator BEFORE the native agent.spawn boundary. A direct Function Hooks kit call misses it.
 describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('installed Claude Gate B model dispatch', () => {
   it.each([
-    { scope: 'worker', selected: '__keep__', actual: 'claude-haiku-5-5', effort: 'high', allowFable: false, admission: true },
-    { scope: 'worker', selected: '__keep__', actual: 'claude-haiku-5-5', effort: 'high', allowFable: false, admission: true, documentation: true },
-    { scope: 'worker', selected: '__keep__', actual: 'claude-haiku-5-5', effort: 'high', allowFable: false, admission: true, documentation: true, childSteps: [
+    { scope: 'worker', selected: '__keep__', actual: 'claude-haiku-5-5', effort: 'high', admission: true },
+    { scope: 'worker', selected: '__keep__', actual: 'claude-haiku-5-5', effort: 'high', admission: true, documentation: true },
+    { scope: 'worker', selected: '__keep__', actual: 'claude-haiku-5-5', effort: 'high', admission: true, documentation: true, childSteps: [
       // #392: the host applies an effort change only at a new turn, so later steps carry Gate B's pair without asking Jev.
       { selected: '__keep__', actual: 'claude-haiku-5-5', effort: 'high' },
       { selected: '__keep__', actual: 'claude-haiku-5-5', effort: 'high' },
     ] },
-    { scope: 'worker', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'medium', allowFable: false, adhoc: true },
-    { scope: 'worker', selected: '__keep__', actual: 'claude-sonnet-5-5', effort: 'high', allowFable: false },
-    { scope: 'worker', selected: '__keep__', actual: 'claude-sonnet-5-5', effort: 'medium', allowFable: false },
-    { scope: 'worker', selected: '__keep__', actual: 'claude-sonnet-5-5', effort: 'low', allowFable: false },
-    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'low', allowFable: false },
-    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'medium', allowFable: false },
-    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'xhigh', allowFable: false },
-    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'high', allowFable: false },
-    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'max', allowFable: false },
-    { scope: 'worker', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'medium', allowFable: false },
-    { scope: 'worker', selected: 'claude-fable-5-2', actual: 'claude-fable-5-2', effort: 'max', allowFable: true },
+    { scope: 'worker', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'medium', adhoc: true },
+    { scope: 'worker', selected: '__keep__', actual: 'claude-sonnet-5-5', effort: 'high' },
+    { scope: 'worker', selected: '__keep__', actual: 'claude-sonnet-5-5', effort: 'medium' },
+    { scope: 'worker', selected: '__keep__', actual: 'claude-sonnet-5-5', effort: 'low' },
+    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'low' },
+    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'medium' },
+    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'xhigh' },
+    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'high' },
+    { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'max' },
+    { scope: 'worker', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'medium' },
     // `actual` is the role Jev picks; `cost` is the switch cost guard's call on it, and a held switch runs on Opus. A
     // session's first turn has no observed prefix, so its downgrade is held; a later move over this tiny prefix repays its
     // cache write within the two requests a switch is held to serve (`STRETCH_FEWEST`), at the fixture's 200-token output.
-    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'high', allowFable: false, cost: 'cost_unknown_hold' },
-    { scope: 'root', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'medium', allowFable: false, cost: 'cost_unknown_hold' },
-    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'high', allowFable: false, probability: .7, cost: 'cost_unknown_hold' },
-    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'high', allowFable: false, incoming: 'max', splitEffort: true, cost: 'cost_unknown_hold' },
-    { scope: 'root', selected: 'claude-haiku-4-5-20251001', actual: 'claude-opus-5-5', effort: 'high', allowFable: false, cost: 'not_checked' },
-    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', allowFable: false, sequence: [
+    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'high', cost: 'cost_unknown_hold' },
+    { scope: 'root', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'medium', cost: 'cost_unknown_hold' },
+    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'high', probability: .7, cost: 'cost_unknown_hold' },
+    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'high', incoming: 'max', splitEffort: true, cost: 'cost_unknown_hold' },
+    { scope: 'root', selected: 'claude-haiku-4-5-20251001', actual: 'claude-opus-5-5', effort: 'high', cost: 'not_checked' },
+    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', sequence: [
       { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', cost: 'cost_unknown_hold' },
       { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', cost: 'cost_allows' },
       { selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'max', cost: 'not_checked' },
     ] },
-    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', allowFable: false, sequence: [
+    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', sequence: [
       { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', cost: 'cost_unknown_hold' },
       { selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'medium', cost: 'cost_allows' },
       // The host starts each turn back on its own model, so Opus needs no switch.
@@ -50,13 +49,13 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('installed Claude Gate B 
     ] },
     // Every other routed root pair: a held downgrade still runs Opus at its own chosen effort, and a turn back on Opus
     // keeps the baseline's cache in reach for the next move (#274).
-    { scope: 'root', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'low', allowFable: false, sequence: [
+    { scope: 'root', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'low', sequence: [
       { selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'low', cost: 'cost_unknown_hold' },
       { selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'low', cost: 'cost_allows' },
       { selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'high', cost: 'not_checked' },
       { selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'high', cost: 'cost_allows' },
     ] },
-    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'low', allowFable: false, sequence: [
+    { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'low', sequence: [
       { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'low', cost: 'cost_unknown_hold' },
       { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'low', cost: 'cost_allows' },
       { selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'medium', cost: 'not_checked' },
@@ -70,8 +69,7 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('installed Claude Gate B 
     expect(spawnSync('unzip', ['-q', join(temp, `jev-gate-${version}.zip`), '-d', plugin]).status).toBe(0);
     const manifestPath = join(plugin, '.claude-plugin/plugin.json'); const manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
     manifest.userConfig.routerEnabled.default = scenario.scope === 'root' || !!scenario.childSteps;
-    if (scenario.childSteps) { manifest.userConfig.routeMainModel.default = false; manifest.userConfig.routeMainEffort.default = false; } manifest.userConfig.routerAllowFable.default = scenario.allowFable;
-    if (scenario.scope === 'root') manifest.userConfig.gateMode.default = 'off';
+    if (scenario.childSteps) { manifest.userConfig.routeMainModel.default = false; manifest.userConfig.routeMainEffort.default = false; }    if (scenario.scope === 'root') manifest.userConfig.gateMode.default = 'off';
     writeFileSync(manifestPath, JSON.stringify(manifest));
     // Automatic admission uses the supported background runtime. Pinning the legacy foreground
     // environment here can race the host's settings reload and miss Gate's dispatch ownership.

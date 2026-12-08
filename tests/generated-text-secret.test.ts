@@ -99,7 +99,7 @@ it('N2: real plugin text producers pass both screens as whole strings and indivi
     })), model: true, effort: true, upgrade: .9, downgrade: .95, scope });
     expect(offer).not.toBeNull(); add(`offerRoute ${scope}`, offer?.questions);
   }
-  const resolved = resolveConfig({ enabled: true, allowFable: false });
+  const resolved = resolveConfig({ enabled: true });
   if (!resolved.ok) throw Error(resolved.field);
   const router = createRouter(resolved.config, undefined, true), f = fakeEngine({ respond: () => ({ status: 503, text: '{}' }) });
   const model = 'claude-opus-5-5';

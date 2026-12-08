@@ -6,11 +6,11 @@ import { fileURLToPath } from 'node:url';
 import { realpathSync } from 'node:fs';
 
 /** Called at native agent.spawn, before next. Reuses the existing atomic job writer; never creates a new state store. */
-export const dispatchPolicy = (session: string, tool: string, proposed: string, allowFable: boolean, env = process.env, agent = '', eligible = true, unstartedToken = ''): unknown => {
+export const dispatchPolicy = (session: string, tool: string, proposed: string, env = process.env, agent = '', eligible = true, unstartedToken = ''): unknown => {
   if (!session || session.length > 160 || !tool || tool.length > 160) return { deny: 'Invalid dispatch identity; no child started.' };
   const loaded = readJob(env, session); if (!loaded.ok) return { deny: 'Dispatch ownership unavailable; no child started.' };
   const owner = own(loaded.value?.current.active ?? {}, tool);
-  const adapter = claudeAllocation({ ...env, CLAUDE_PLUGIN_OPTION_ROUTERALLOWFABLE: String(allowFable) });
+  const adapter = claudeAllocation(env);
   const model = owner?.allocation_pair?.model ?? (proposed || (owner?.tier ? DEFAULT_CONFIG.models[owner.tier] : OWNED_AGENTS[agent] ? DEFAULT_CONFIG.models[OWNED_AGENTS[agent]!.tier] : ''));
   const canonical = adapter.canonical?.(model) ?? model;
   if (eligible && adapter.allowed(canonical)) return owner?.allocation_pair ? { ...owner.allocation_pair, model: canonical } : { model: canonical, effort_edit: { kind: 'keep' } };
@@ -34,7 +34,7 @@ const isMain = (): boolean => {
   catch { return false; }
 };
 if (isMain()) {
-  const [session = '', tool = '', model = '', allow = 'false', agent = '', eligible = 'true', token = ''] = process.argv.slice(2);
-  try { process.stdout.write(JSON.stringify(dispatchPolicy(session, tool, model, allow === 'true', process.env, agent, eligible === 'true', token))); }
+  const [session = '', tool = '', model = '', agent = '', eligible = 'true', token = ''] = process.argv.slice(2);
+  try { process.stdout.write(JSON.stringify(dispatchPolicy(session, tool, model, process.env, agent, eligible === 'true', token))); }
   catch { process.stdout.write(JSON.stringify({ deny: 'Dispatch policy unavailable; no child started.' })); }
 }

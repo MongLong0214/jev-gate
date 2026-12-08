@@ -9,7 +9,6 @@ import { TIER_ORDER } from './policy.js';
  */
 export interface RouterConfig {
   enabled: boolean;
-  allowFable: boolean;
   routeSubagentModel: boolean;
   /** Route the model even when the Agent call names one: the caller's `model` is a default, not a requirement. */
   routeExplicitSpawnModel: boolean;
@@ -57,8 +56,6 @@ export const resolveConfig = (options: Options): ConfigResult => {
 
   const enabled = bool('enabled', true);
   if (enabled === null) return { ok: false, field: 'enabled' };
-  const allowFable = bool('allowFable', false);
-  if (allowFable === null) return { ok: false, field: 'allowFable' };
   const routeSubagentModel = bool('routeSubagentModel', true);
   if (routeSubagentModel === null) return { ok: false, field: 'routeSubagentModel' };
   const routeExplicitSpawnModel = bool('routeExplicitSpawnModel', true);
@@ -109,7 +106,6 @@ export const resolveConfig = (options: Options): ConfigResult => {
     ok: true,
     config: {
       enabled,
-      allowFable,
       routeSubagentModel,
       routeExplicitSpawnModel,
       routeSubagentEffort,

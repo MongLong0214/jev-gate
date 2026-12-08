@@ -11,7 +11,7 @@ import { looksSecret } from './secret.js';
 import { offerRoute, selectPair, keepModelPair, pairReceipt, applyEffort, toolBound, type PairOffer, type EffortEdit } from './selection.js';
 import { CONTEXT_TAIL, RECENT_REQUESTS, routingContext, type RoutingCache } from './context.js';
 import { claudeCandidates, claudeContextFits, claudeModelAllowed, resolveClaudeModel, type ModelAliases } from './candidates.js';
-import { claudeTargetAllowed, currentClaudeModel, isFable } from './models.js';
+import { claudeModelCurrent, claudeTargetAllowed, currentClaudeModel, isFable } from './models.js';
 import type { ChildStepContext } from '../../../src/router-child-context.js';
 import { normalizeUsage, usageCost, observedTtl, ModelCache, type CacheObservation } from '../../../src/cost.js';
 import { providerPrice } from '../../../src/provider-prices.js';
@@ -47,7 +47,7 @@ export interface RouterEngine extends Transport {
   envKey: () => Promise<string | undefined>;
   pins: (scope?: 'effort' | 'root' | 'spawn') => Promise<HostPins>;
   /** The settings allowlist when one is set. */
-  dispatchPair?: (tool: string, model: string, allowFable: boolean, agent: string, eligible?: boolean, unstartedToken?: string) => Promise<{ model?: string; effort_edit?: EffortEdit; deny?: string } | null>;
+  dispatchPair?: (tool: string, model: string, agent: string, eligible?: boolean, unstartedToken?: string) => Promise<{ model?: string; effort_edit?: EffortEdit; deny?: string } | null>;
   modelAliases?: () => Promise<ModelAliases>;
   currentEffort?: () => Promise<SymbolicEffort | number | undefined>;
   /** The main loop model the host's environment or settings name, as written; never the session's live model. */
@@ -77,8 +77,6 @@ export interface RouterEngine extends Transport {
   agentEdits?: (type: string) => Promise<boolean | null>;
   /** Whether a spawn's `name` addresses a subagent this session already has: SendMessage resuming it. */
   resumes?: (name: string) => Promise<boolean>;
-  /** Shared frontierEnabled; undefined preserves a legacy host-specific opt-in. */
-  frontierEnabled?: () => Promise<boolean | undefined>;
   /** The host's release (`SessionVersion.base`), or undefined when it is not spelled as one. */
   hostBase: () => Promise<string | undefined>;
   log: (line: string) => void;
@@ -159,7 +157,6 @@ export const hostSupported = (base: string | undefined): boolean => {
 const INHERITING_BUILT_INS = new Set(['general-purpose', 'claude', 'Plan', 'Explore']);
 /** The inheriting built-ins whose definitions name no model; Plan's and Explore's `inherit` is a definition's own. */
 const UNNAMED_BUILT_INS = new Set(['general-purpose', 'claude']);
-const EXPLORE_FAMILIES = new Set(['haiku', 'sonnet', 'opus']);
 /** The built-ins whose definitions withhold Edit, Write and NotebookEdit (2.1.301); the other two hold every tool. */
 const READ_ONLY_BUILT_INS = new Set(['Plan', 'Explore']);
 /**
@@ -453,7 +450,7 @@ interface SpawnPlan {
   deny?: string;
   /** A closed category for the denial record; never the deny text, the prompt or a path. */
   reason?: string;
-  /** A restricted model the call names: the caller's own choice, run as named. */
+  /** A Fable model the call names: the caller's own choice, run as named. */
   manual?: true;
 }
 
@@ -678,11 +675,9 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
   const aliasesOf = (engine: RouterEngine): Promise<ModelAliases> => engine.modelAliases ? engine.modelAliases().catch(() => ({})) : Promise.resolve({ haiku: currentClaudeModel('haiku'), sonnet: currentClaudeModel('sonnet'), opus: currentClaudeModel('opus') });
   /** The configured tier models pick the one model that serves a role with several. */
   const preferred = (aliases: ModelAliases): string[] => Object.values(config.tiers).map(v => resolveClaudeModel(v, aliases) ?? v);
-  const frontierFor = async (engine: RouterEngine): Promise<boolean> => engine.frontierEnabled ? await engine.frontierEnabled().catch(() => false) ?? config.allowFable : config.allowFable;
 
   const rootAssessment = async (engine: RouterEngine, turnId: string, t: TurnRouting, text: string, context: string | null, live: AbortSignal): Promise<void> => {
     try {
-      const allowFable = await within(frontierFor(engine), live);
       if (!config.routeMainModel && t.incomingEffort !== undefined && (!isSymbolicEffort(t.incomingEffort) || !factsOf(t.baseline.model)?.unconditionalEffort.length)) { t.stopped = true; log(engine, { event: 'root', turn: turnId, skipped: 'nothing_to_change' }); return; }
       const key = await keyFor(engine, live); if (key === ABORTED) throw ENDED;
       if (!('key' in key)) { t.stopped = true; log(engine, { event: 'root', turn: turnId, skipped: key.reason }); return; }
@@ -702,7 +697,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       const bound = await within(engine.currentContextBound?.(turnId, 0).catch(() => undefined) ?? Promise.resolve(undefined), live);
       const currentBound = bound?.turnId === turnId && bound.index === 0 ? bound : undefined;
       const excluded: Record<string, number> = {};
-      const candidates = claudeCandidates({ baseline: t.baseline.model, aliases, allowFable,
+      const candidates = claudeCandidates({ baseline: t.baseline.model, aliases,
         ...(currentBound ? { inputUpperBound: currentBound.inputUpperBound, requestCompatible: currentBound.compatible } : {}), excluded,
         ...(available !== undefined ? { available } : {}), ...(hostBase ? { hostBase } : {}), preferences: Object.values(config.tiers), ...(rootSwitches ? { switches: rootSwitches } : {}) });
       const offer = offerRoute({ baseline: { model: resolveClaudeModel(t.baseline.model, aliases) ?? t.baseline.model, effort: t.baseline.effort ?? null }, candidates, prefer: preferred(aliases),
@@ -742,7 +737,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       log(engine, { event: 'root', scope: 'root', boundary: 'host_hook', turn: turnId, ...(notices.has(turnId) ? { turn_source: 'task_notification' } : {}), context_chars: context?.length ?? 0, from: { model: t.baseline.model, effort: t.baseline.effort ?? null },
         assessment: result.ok ? 'ok' : result.reason, sent: result.ok || result.sent, duration_ms: Math.max(0, engine.now() - started), usage: loggable(result.usage), jev_model: result.ok ? JEV_MODEL : null,
         discovered_count: MODEL_FACTS.length, eligible_count: candidates.length, offered_count: offer.candidates.length, catalog_complete: false,
-        model_asked: offer.modelAsked, effort_asked: offer.effortQuestions.size > 0, allow_fable: allowFable,
+        model_asked: offer.modelAsked, effort_asked: offer.effortQuestions.size > 0,
         ...baselineFacts,
         model_not_asked: offer.modelAsked ? null : pins.mainModel ? 'model_pinned' : !config.routeMainModel ? 'routing_off' : 'no_alternative',
         effort_not_asked: offer.effortQuestions.size ? null : effortNotAsked,
@@ -768,7 +763,6 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     // A switch held for cache cost has nothing to apply until a reset: its steps make no host read, or a slow one would
     // spend the step's budget, abandon the turn, and leave nothing for the reset to resume.
     if (!Object.keys(t.patch).length) return null;
-    const allowFable = await within(frontierFor(engine), live);
     const available = await within(engine.availableModels().catch(() => []), live);
     const aliases = await within(aliasesOf(engine), live);
     const pins = await within(pinsOf(engine, 'root', live), live);
@@ -776,7 +770,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     if (pins.mainEffort && !t.effortStopped) { t.effortStopped = true; log(engine, { event: 'root_stop', turn: e.turnId, index: e.index, reason: 'effort_pinned' }); }
     let model = t.modelStopped ? undefined : t.patch.model;
     if (model && t.baselineSeq !== undefined && rootSeq - t.baselineSeq >= CACHE_REACH) { model = undefined; t.modelStopped = t.reached = true; log(engine, { event: 'root_stop', turn: e.turnId, index: e.index, reason: 'baseline_reach' }); }
-    if (model && (!claudeTargetAllowed(model, allowFable) || !claudeModelAllowed(model, available, aliases))) { model = undefined; t.modelStopped = true; log(engine, { event: 'root_stop', turn: e.turnId, index: e.index, reason: 'model_not_allowed' }); }
+    if (model && (!claudeTargetAllowed(model, resolveClaudeModel(t.baseline.model, aliases) ?? t.baseline.model) || !claudeModelAllowed(model, available, aliases))) { model = undefined; t.modelStopped = true; log(engine, { event: 'root_stop', turn: e.turnId, index: e.index, reason: 'model_not_allowed' }); }
     if (model && factsOf(model)!.contextTokens < (factsOf(t.baseline.model)?.contextTokens ?? 0)) {
       const bound = await within(engine.currentContextBound?.(e.turnId, e.index).catch(() => undefined) ?? Promise.resolve(undefined), live);
       if (!bound?.compatible || bound.turnId !== e.turnId || bound.index !== e.index || !claudeContextFits(t.baseline.model, model, bound.inputUpperBound)) { t.stopped = true; log(engine, { event: 'root_stop', turn: e.turnId, index: e.index, reason: 'context_unverified' }); return null; }
@@ -890,8 +884,8 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
   };
   /** Whether a native model to restore may still be sent, by the checks every target passes. */
   const nativeAllowed = async (engine: RouterEngine, model: string, signal: AbortSignal): Promise<boolean> => {
-    const [allowFable, available, aliases] = await Promise.all([within(frontierFor(engine), signal), within(engine.availableModels().catch(() => []), signal), within(aliasesOf(engine), signal)]);
-    return claudeTargetAllowed(model, allowFable) && claudeModelAllowed(model, available, aliases);
+    const [available, aliases] = await Promise.all([within(engine.availableModels().catch(() => []), signal), within(aliasesOf(engine), signal)]);
+    return claudeModelCurrent(model) && claudeModelAllowed(model, available, aliases);
   };
   /** A drifted turn runs on the session's own pair wherever the Router leaves it, routed or not, while that pair may be sent. */
   const restoreNative = (e: TurnStepEvent, patch: RoutingPatch | null, allowed: boolean): RoutingPatch | null => {
@@ -1039,9 +1033,9 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     const key = await keyFor(engine, live);
     if (key === ABORTED) throw ENDED;
     if (!('key' in key)) return skip(key.reason);
-    const [pins, aliases, available, hostBase, allowFable] = await Promise.all([
+    const [pins, aliases, available, hostBase] = await Promise.all([
       within(pinsOf(engine, 'spawn', live), live), within(aliasesOf(engine), live),
-      within(engine.availableModels().catch(() => []), live), versionFor(engine, live), within(frontierFor(engine), live),
+      within(engine.availableModels().catch(() => []), live), versionFor(engine, live),
     ]);
     if (!hostSupported(hostBase)) return skip('host_unverified');
     if (pins.aliasRemap && !engine.modelAliases) return skip('alias_remapped');
@@ -1049,7 +1043,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     const currentBound = bound?.turnId === e.turnId && bound.index === e.index ? bound : undefined;
     const excluded: Record<string, number> = {};
     // This is an existing conversation, not a fresh spawn. Smaller windows need a complete current-request bound.
-    const candidates = claudeCandidates({ baseline: e.model, aliases, allowFable, excluded,
+    const candidates = claudeCandidates({ baseline: e.model, aliases, excluded,
       ...(available !== undefined ? { available } : {}), ...(hostBase ? { hostBase } : {}),
       ...(currentBound ? { inputUpperBound: currentBound.inputUpperBound, requestCompatible: currentBound.compatible } : {}), preferences: Object.values(config.tiers) });
     const explicitEffort = e.effort === undefined || isSymbolicEffort(e.effort);
@@ -1072,12 +1066,12 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     let patch = decision.patch as RoutingPatch;
     if (!c.cachePreserved && c.cacheMiss && c.cache && answeredBy(e.model, c.cache.model) && floorLive(c.cache, engine.now())) patch = cachePatch({ model: e.model, ...(e.effort !== undefined ? { effort: e.effort } : {}) }, isSymbolicEffort(c.cacheEffort) ? c.cacheEffort : null, patch).patch;
     if (live.aborted || c.stopped || children.get(id) !== c) return null;
-    const [nowPins, nowAliases, nowAllowed, nowFrontier] = await Promise.all([
+    const [nowPins, nowAliases, nowAllowed] = await Promise.all([
       within(pinsOf(engine, 'spawn', live), live), within(aliasesOf(engine), live),
-      within(engine.availableModels().catch(() => []), live), within(frontierFor(engine), live),
+      within(engine.availableModels().catch(() => []), live),
     ]);
     const model = patch.model;
-    const withheld = model && (nowPins.subagentModel || !claudeTargetAllowed(model, nowFrontier) || !claudeModelAllowed(model, nowAllowed, nowAliases));
+    const withheld = model && (nowPins.subagentModel || !claudeTargetAllowed(model, resolveClaudeModel(e.model, nowAliases) ?? e.model) || !claudeModelAllowed(model, nowAllowed, nowAliases));
     if (withheld) patch = {}; // Effort selected for B cannot be sent on A.
     else if (nowPins.mainEffort && (patch.effort !== undefined || patch.effortEdit)) {
       // A model whose compatibility depended on its selected effort also has to be withheld.
@@ -1091,7 +1085,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       from: { model: e.model, effort: e.effort ?? null }, assessment: result.ok ? 'ok' : result.reason, sent: result.ok || result.sent, jev_model: result.ok ? JEV_MODEL : null,
       duration_ms: Math.max(0, engine.now() - started), usage: loggable(result.usage), model_pin: nowPins.subagentModel, effort_pin: nowPins.mainEffort,
       eligible_count: candidates.length, offered_count: offer.candidates.length, catalog_complete: false, excluded,
-      model_asked: offer.modelAsked, effort_asked: offer.effortQuestions.size > 0, allow_fable: allowFable,
+      model_asked: offer.modelAsked, effort_asked: offer.effortQuestions.size > 0,
       model_not_asked: 'child_step_model_fixed',
       proposed_patch: decision.patch, patch, reasons: { ...decision.reasons, model: 'child_step_model_fixed' }, selection: decision.diagnostics,
       answers: result.ok ? pairReceipt(offer, result.answers) : null,
@@ -1110,11 +1104,11 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       let patch = await within(c.step!.pending, live.signal);
       if (!patch || c.stopped) return null;
       // Even a duplicate delivery of this exact step must respect settings changed since its assessment.
-      const [pins, aliases, available, frontier] = await Promise.all([
+      const [pins, aliases, available] = await Promise.all([
         within(pinsOf(engine, 'spawn', live.signal), live.signal), within(aliasesOf(engine), live.signal),
-        within(engine.availableModels().catch(() => []), live.signal), within(frontierFor(engine), live.signal),
+        within(engine.availableModels().catch(() => []), live.signal),
       ]);
-      if (patch.model && (pins.subagentModel || !claudeTargetAllowed(patch.model, frontier) || !claudeModelAllowed(patch.model, available, aliases))) return null;
+      if (patch.model && (pins.subagentModel || !claudeTargetAllowed(patch.model, resolveClaudeModel(e.model, aliases) ?? e.model) || !claudeModelAllowed(patch.model, available, aliases))) return null;
       if (pins.mainEffort && (patch.effort !== undefined || patch.effortEdit)) patch = patch.model && pairValid(patch.model, e.effort) ? { model: patch.model } : null;
       return patch && !c.stopped ? { patch, child: c } : null;
     } finally { live.dispose(); }
@@ -1463,7 +1457,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     // A user's or a plugin's agent can carry a built-in's name; only the listing's own source says which one runs.
     if (offers.get(e.subagentType) !== true || e.provider.plugin !== 'engine' || e.provider.tier !== 'core') return 'definition_unverified';
     const family = factsOf(e.parentModel)?.family;
-    if (e.subagentType === 'Explore' && (family === undefined || !EXPLORE_FAMILIES.has(family))) return 'baseline_unknown';
+    if (e.subagentType === 'Explore' && family === undefined) return 'baseline_unknown';
     return null;
   };
 
@@ -1526,32 +1520,31 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
    * fork, whose loop shares the parent's context. `fallback` is the host's default subagent model this spawn runs on.
    */
   const spawnDecision = async (engine: RouterEngine, e: SpawnEvent, fallback: string | null, live: AbortSignal): Promise<SpawnPlan | null> => {
-    const allowFable = await within(frontierFor(engine), live);
     const owned = e.subagentType.startsWith(GATE_AGENT_PREFIX) || GATE_ROUTE_NOTE.test(e.prompt);
     if (owned) {
       const token = parseDispatchMarker(e.prompt, true) ?? '';
       // No child exists before next, so a refused or unanswered check releases this token's unstarted reservation once.
       // A failed release leaves the reservation protected; a wait already ended releases nothing.
       const release = async (model: string): Promise<string | undefined> => {
-        try { return engine.dispatchPair && !live.aborted ? (await within(engine.dispatchPair(e.tool_use_id, model, allowFable, e.subagentType, false, token), live))?.deny : undefined; }
+        try { return engine.dispatchPair && !live.aborted ? (await within(engine.dispatchPair(e.tool_use_id, model, e.subagentType, false, token), live))?.deny : undefined; }
         catch { return undefined; }
       };
       // Eligibility and an already allocated effort only: Gate owns its single batch.
       let pair;
-      try { pair = engine.dispatchPair ? await within(engine.dispatchPair(e.tool_use_id, e.model ?? '', allowFable, e.subagentType, true, token), live) : null; }
+      try { pair = engine.dispatchPair ? await within(engine.dispatchPair(e.tool_use_id, e.model ?? '', e.subagentType, true, token), live) : null; }
       catch { await release(''); return denied('policy_unavailable', 'Dispatch ownership unavailable; no child started.'); }
       if (pair?.deny) return denied('policy_denied', pair.deny);
       if (pair?.model) {
         const [aliases, available, pins, hostBase] = await Promise.all([within(aliasesOf(engine), live), within(engine.availableModels().catch(() => []), live), within(pinsOf(engine, 'spawn', live), live), versionFor(engine, live)]);
-        const candidate = claudeCandidates({ baseline: pair.model, aliases, allowFable, ...(available !== undefined ? { available } : {}), ...(hostBase ? { hostBase } : {}), scope: 'spawn' }).find(c => c.id === pair.model);
-        const refused = !candidate ? 'target_unsupported' : !claudeTargetAllowed(pair.model, allowFable) ? 'target_restricted' : !claudeModelAllowed(pair.model, available, aliases) ? 'target_not_allowed' : pins.subagentModel ? 'subagent_model_pinned' : null;
+        const candidate = claudeCandidates({ baseline: pair.model, aliases, ...(available !== undefined ? { available } : {}), ...(hostBase ? { hostBase } : {}), scope: 'spawn' }).find(c => c.id === pair.model);
+        const refused = !candidate ? 'target_unsupported' : !claudeModelCurrent(pair.model) ? 'target_restricted' : !claudeModelAllowed(pair.model, available, aliases) ? 'target_not_allowed' : pins.subagentModel ? 'subagent_model_pinned' : null;
         if (refused) return denied(refused, await release(pair.model) ?? 'Automatic child unavailable; continue in the main session.');
         return { target: pair.model, answers: {}, ...(pair.effort_edit && !pins.mainEffort ? { allocation: pair.effort_edit } : {}) };
       }
       const aliases = await within(aliasesOf(engine), live);
       const id = e.model ?? fallback ?? e.parentModel;
       const resolved = aliases[id] ?? id;
-      if (!claudeTargetAllowed(resolved, allowFable)) return denied('no_eligible_model', 'No eligible automatic child model. Continue in the main session; no child started.');
+      if (!claudeModelCurrent(resolved)) return denied('no_eligible_model', 'No eligible automatic child model. Continue in the main session; no child started.');
       spawnSkip(engine, e, 'gate_routed');
       return { target: null, answers: null };
     }
@@ -1565,13 +1558,13 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     const inheritance = declared ? null : builtIn;
     if (inheritance && (inheritance === 'baseline_unknown' || !config.routeSubagentEffort || childHistoryFull)) return spawnSkip(engine, e, inheritance);
     if (explicit && !config.routeExplicitSpawnModel && !config.routeSubagentEffort) return spawnSkip(engine, e, 'explicit_model');
-    // A restricted model the call names is a manual selection, as on the root: it runs as named, never replaced or denied.
-    if (explicit && !allowFable && isFable((await within(aliasesOf(engine), live))[explicit] ?? explicit)) { spawnSkip(engine, e, 'explicit_restricted'); return { target: null, answers: null, manual: true }; }
+    // Fable the call names is a manual selection, as on the root: it runs as named, never replaced (#357).
+    if (explicit && isFable((await within(aliasesOf(engine), live))[explicit] ?? explicit)) { spawnSkip(engine, e, 'explicit_fable'); return { target: null, answers: null, manual: true }; }
     const key = await keyFor(engine, live); if (key === ABORTED) throw ENDED;
     if (!('key' in key)) {
       const aliases = await within(aliasesOf(engine), live);
       const id = e.model ?? fallback ?? e.parentModel;
-      return !claudeTargetAllowed(aliases[id] ?? id, allowFable) ? denied('restricted_baseline', 'Restricted automatic child disabled; continue in the main session.') : spawnSkip(engine, e, key.reason);
+      return !claudeModelCurrent(aliases[id] ?? id) ? denied('restricted_baseline', 'Restricted automatic child disabled; continue in the main session.') : spawnSkip(engine, e, key.reason);
     }
     const hostBase = await versionFor(engine, live);
     if (!hostSupported(hostBase)) return spawnSkip(engine, e, 'host_unverified');
@@ -1581,9 +1574,9 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     const available = await within(engine.availableModels().catch(() => []), live);
     const native = explicit ?? (declared && declared !== 'inherit' ? declared : fallback ?? e.parentModel);
     const baselineModel = aliases[native] ?? native;
-    const catalog = claudeCandidates({ baseline: baselineModel, aliases, allowFable,
+    const catalog = claudeCandidates({ baseline: baselineModel, aliases,
       ...(available !== undefined ? { available } : {}), ...(hostBase ? { hostBase } : {}), scope: 'spawn', preferences: Object.values(config.tiers) });
-    const eligible = catalog.filter(c => claudeTargetAllowed(c.id, allowFable));
+    const eligible = catalog.filter(c => claudeTargetAllowed(c.id, baselineModel));
     // An agent file's model is its author's ceiling: routing may only move it down.
     const capped = declared !== null && declared !== 'inherit';
     const ceiling = capped ? eligible.find(c => c.id === baselineModel)?.rank : undefined;
@@ -1596,7 +1589,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       model: config.routeSubagentModel && !pins.subagentModel && (!explicit || config.routeExplicitSpawnModel) && !inheritance,
       effort: config.routeSubagentEffort && !pins.mainEffort && !childHistoryFull,
       upgrade: config.minUpgradeConfidence, downgrade: config.minDowngradeConfidence });
-    if (!offer) return !claudeTargetAllowed(baselineModel, allowFable) ? denied('restricted_baseline', 'Restricted automatic child disabled; continue in the main session.') : spawnSkip(engine, e, 'no_alternative');
+    if (!offer) return !claudeModelCurrent(baselineModel) ? denied('restricted_baseline', 'Restricted automatic child disabled; continue in the main session.') : spawnSkip(engine, e, 'no_alternative');
     const byTools = offer.modelAsked;
     const toolClass = byTools ? await spawnToolClass(engine, e, live) : null;
     const state = routingContext(e.prompt); Object.assign(state.task, { description: e.description, subagent_type: e.subagentType, source: 'child_contract' });
@@ -1607,33 +1600,33 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       () => log(engine, { event: 'request', scope: 'spawn', tool_use_id: e.tool_use_id, sent: true }));
     // The dashboard counts a Jev call by its duration, as for root and child steps (#267).
     const timing = { hook_version: ROUTER_HOOK_VERSION, host_version: hostBase ?? null, duration_ms: Math.max(0, engine.now() - started) };
-    if (!result.ok) { log(engine, { event: 'spawn', tool_use_id: e.tool_use_id, type: typeLabel(e), assessment: result.reason, sent: result.sent, usage: loggable(result.usage), ...timing }); return !claudeTargetAllowed(baselineModel, allowFable) ? denied('restricted_baseline', 'Restricted automatic child disabled; continue in the main session.') : null; }
+    if (!result.ok) { log(engine, { event: 'spawn', tool_use_id: e.tool_use_id, type: typeLabel(e), assessment: result.reason, sent: result.sent, usage: loggable(result.usage), ...timing }); return !claudeModelCurrent(baselineModel) ? denied('restricted_baseline', 'Restricted automatic child disabled; continue in the main session.') : null; }
     const selected = selectPair(offer, result.answers);
     let target = selected.patch.model ?? null;
     const bound = toolClass && selected.reasons.model !== 'retry_step_up' ? toolBound(offer, result.answers, target ?? baselineModel, toolClass === 'read_only') : null;
     if (bound) target = bound.model === baselineModel ? null : bound.model;
     if (childHistoryFull && target && !candidates.find(c => c.id === target)?.efforts.includes(String(inheritedEffort))) target = null;
-    // A new subagent's conversation is cold for every model, so prices alone decide. A restricted baseline cannot stay: its alternative is a denial.
-    const cost = target && claudeTargetAllowed(baselineModel, allowFable) ? routeCost('claude', cacheId(baselineModel), cacheId(target), undefined, '', engine.now()) : null;
+    // A new subagent's conversation is cold for every model, so prices alone decide. A retired baseline cannot stay: its alternative is a denial.
+    const cost = target && claudeModelCurrent(baselineModel) ? routeCost('claude', cacheId(baselineModel), cacheId(target), undefined, '', engine.now()) : null;
     const { hold, reason: costReason } = costHold(cost, offer.baselineCandidate?.rank, offer.candidates.find(c => c.id === target)?.rank);
     if (hold) target = null;
     // Bounded by its tools, a spawn never runs above its native or declared model, whatever the answer or its cost; one
-    // whose tools are unknown keeps that model. A restricted baseline cannot stay, so only the ceiling holds there: its
+    // whose tools are unknown keeps that model. A retired baseline cannot stay, so only the ceiling holds there: its
     // rank is read from the catalog, which lists the baseline though it is no candidate.
     const baseRank = catalog.find(c => c.id === baselineModel)?.rank;
     const targetRank = offer.candidates.find(c => c.id === target)?.rank;
     const toolHold = !byTools || !target ? null
-      : toolClass === null && claudeTargetAllowed(baselineModel, allowFable) ? 'tool_unknown'
+      : toolClass === null && claudeModelCurrent(baselineModel) ? 'tool_unknown'
         : baseRank === undefined || targetRank === undefined || targetRank > baseRank ? 'tool_ceiling' : null;
     if (toolHold) target = null;
-    if (!target && !claudeTargetAllowed(baselineModel, allowFable)) return denied('restricted_baseline', 'Restricted automatic child disabled; continue in the main session.');
+    if (!target && !claudeModelCurrent(baselineModel)) return denied('restricted_baseline', 'Restricted automatic child disabled; continue in the main session.');
     const nowAvailable = await within(engine.availableModels().catch(() => []), live);
     const nowPins = await within(pinsOf(engine, 'spawn', live), live);
-    if (target && (nowPins.subagentModel || nowPins.aliasRemap && !engine.modelAliases || !claudeTargetAllowed(target, await within(frontierFor(engine), live)) || !claudeModelAllowed(target, nowAvailable, aliases))) { log(engine, { event: 'spawn_stop', tool_use_id: e.tool_use_id, requested: target, reason: nowPins.subagentModel ? 'subagent_model_pinned' : nowPins.aliasRemap && !engine.modelAliases ? 'alias_remapped' : 'target_not_allowed' }); return null; }
+    if (target && (nowPins.subagentModel || nowPins.aliasRemap && !engine.modelAliases || !claudeTargetAllowed(target, baselineModel) || !claudeModelAllowed(target, nowAvailable, aliases))) { log(engine, { event: 'spawn_stop', tool_use_id: e.tool_use_id, requested: target, reason: nowPins.subagentModel ? 'subagent_model_pinned' : nowPins.aliasRemap && !engine.modelAliases ? 'alias_remapped' : 'target_not_allowed' }); return null; }
     log(engine, { event: 'spawn', scope: 'subagent', boundary: 'host_hook', tool_use_id: e.tool_use_id, type: typeLabel(e), from: baselineModel, assessment: 'ok', sent: true, jev_model: JEV_MODEL, ...timing,
       usage: loggable(result.usage), explicit: explicit !== null, patch: selected.patch, cost, cost_reason: costReason, reasons: { ...selected.reasons, ...(bound ? { model: bound.reason } : {}), ...(hold ? { model: costReason } : {}), ...(toolHold ? { model: toolHold } : {}) },
       spawn_tool_class: toolClass, model_asked: offer.modelAsked, effort_asked: offer.effortQuestions.size > 0,
-      discovered_count: MODEL_FACTS.length, eligible_count: candidates.length, offered_count: offer.candidates.length, catalog_complete: false, allow_fable: allowFable,
+      discovered_count: MODEL_FACTS.length, eligible_count: candidates.length, offered_count: offer.candidates.length, catalog_complete: false,
       selection: selected.diagnostics, answers: pairReceipt(offer, result.answers), ...(retry ? { retry_of: retry.agentId } : {}) });
     return { target, answers: {}, pair: { offer, raw: result.answers } };
   };
@@ -1680,7 +1673,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     const native = !e.parentAgentId && !e.fork && rootRecord?.drift && sameId(e.parentModel, rootRecord.drift.model) && !sameId(e.parentModel, rootRecord.native.model) ? rootRecord.native.model : null;
     const ev: E = native ? { ...e, parentModel: native } : e;
     let plan: SpawnPlan | null = null;
-    let baselineAllowed = claudeTargetAllowed(ev.model ?? ev.parentModel, config.allowFable);
+    let baselineAllowed = claudeModelCurrent(ev.model ?? ev.parentModel);
     // Only an agent that inherits its parent's model runs on the native one; a declared model, or the host's default
     // subagent model for one that names none, is the agent's own.
     let inherits = false;
@@ -1688,11 +1681,10 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     // confirmation all compare against it. Unread, it stays unknown (undefined).
     let fallback: string | null | undefined = takesDefault(ev) ? undefined : null;
     try {
-      const allowFable = await within(frontierFor(engine), wait.signal);
       const aliases = await within(aliasesOf(engine), wait.signal);
       if (fallback === undefined) { const d = (await within(pinsOf(engine, 'spawn', wait.signal), wait.signal)).subagentDefault; fallback = d ? aliases[d] ?? d : null; }
       const base = ev.model ?? fallback ?? ev.parentModel;
-      baselineAllowed = claudeTargetAllowed(aliases[base] ?? base, allowFable);
+      baselineAllowed = claudeModelCurrent(aliases[base] ?? base);
       plan = await spawnTarget(engine, ev, fallback, wait.signal, own);
       // The native model is restored only while it may still be sent, by the checks every target passes.
       inherits = native !== null && !e.model?.trim() && (inheritSkip(ev) === null && fallback === null ||
@@ -1707,7 +1699,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       log(engine, { event: 'budget_timeout', scope: 'spawn', tool_use_id: e.tool_use_id });
     }
     wait.dispose();
-    // With routing off, or named on the call, a restricted baseline is the caller's own choice: only an automatic
+    // With routing off, or named on the call, a retired baseline is the caller's own choice: only an automatic
     // dispatch is refused for it.
     if (!plan?.deny && ((!plan && (e.subagentType.startsWith(GATE_AGENT_PREFIX) || GATE_ROUTE_NOTE.test(e.prompt))) || config.enabled && !baselineAllowed && !plan?.target && !plan?.manual))
       plan = denied(baselineAllowed ? 'unverified' : 'restricted_baseline', 'Automatic dispatch could not be verified; continue in the main session. No child started.');

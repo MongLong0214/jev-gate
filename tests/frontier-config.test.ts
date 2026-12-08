@@ -6,7 +6,6 @@ import { frontierRoutingEnabled } from '../src/frontier-config.js';
 import { claudeAllocation } from '../src/claude-allocation.js';
 import { loadCodexPolicy } from '../src/codex/config.js';
 import { codexCandidates } from '../src/codex/router.js';
-import { claudeCandidates } from '../src/claude-candidates.js';
 import { offerPairs, selectPair } from '../src/router-selection.js';
 import { choice } from './router/fake-engine.js';
 
@@ -41,19 +40,20 @@ describe('shared frontier routing opt-in', () => {
     expect(DEFAULT_CONFIG.frontierEnabled).toBe(false);
     expect(frontierRoutingEnabled(f.env)).toBe(false);
     expect(loadCodexPolicy(f.env, catalog).router.allowAstra).toBe(false);
-    expect(claudeAllocation(f.env).allowed('claude-fable-5-2')).toBe(false);
+    // Claude's Fable rule is the baseline's, not this switch: a worker's own Fable model always runs.
+    expect(claudeAllocation(f.env).allowed('claude-fable-5-2')).toBe(true);
     expect(validateConfig({ version: 5, frontierEnabled: 'on' })).toMatchObject({ ok: false });
   });
-  it('changes both hosts and owned dispatches with one file, including OFF over legacy opt-ins', () => {
+  it('changes Codex with one file, including OFF over legacy opt-ins, and never Claude\'s Fable rule', () => {
     const f = fixture(); const codex = join(f.env.HOME, 'codex.json');
     writeFileSync(codex, JSON.stringify({ router: { allowAstra: true } }));
-    const env = { ...f.env, JEV_CODEX_CONFIG: codex, CLAUDE_PLUGIN_OPTION_ROUTERALLOWFABLE: 'true' };
+    const env = { ...f.env, JEV_CODEX_CONFIG: codex };
     for (const value of [false, true, false]) {
       f.write(value);
       expect(frontierRoutingEnabled(env, true)).toBe(value);
       expect(loadCodexPolicy(env, catalog).router.allowAstra).toBe(value);
-      expect(claudeAllocation(env).allowed('claude-fable-5-2')).toBe(value);
-      expect(claudeAllocation(env).candidates('claude-opus-5-5').some(c => c.id === 'claude-fable-5-2')).toBe(value);
+      expect(claudeAllocation(env).allowed('claude-fable-5-2')).toBe(true);
+      expect(claudeAllocation(env).candidates('claude-opus-5-5').some(c => c.id === 'claude-fable-5-2')).toBe(false);
       expect(validateConfig({ version: 5, frontierEnabled: value })).toMatchObject({ ok: true, config: { frontierEnabled: value } });
     }
   });
@@ -61,7 +61,6 @@ describe('shared frontier routing opt-in', () => {
     const f = fixture(); f.write(value);
     expect(frontierRoutingEnabled(f.env, true)).toBe(false);
     expect(loadCodexPolicy(f.env, catalog).router.allowAstra).toBe(false);
-    expect(claudeAllocation(f.env).allowed('claude-fable-5-2')).toBe(false);
   });
   it('rejects malformed and symlinked config and honors the same custom path for both hosts', () => {
     const f = fixture(); writeFileSync(f.path, '{'); expect(frontierRoutingEnabled(f.env, true)).toBe(false);
@@ -74,7 +73,6 @@ describe('shared frontier routing opt-in', () => {
   it.each(['low', 'medium', 'high', 'xhigh', 'max'])('selects frontier models at their own supported effort: %s', effort => {
     const f = fixture(); f.write(true);
     for (const [baseline, target, candidates] of [
-      ['claude-opus-5-5', 'claude-fable-5-2', claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {}, allowFable: frontierRoutingEnabled(f.env) })],
       ['gpt-6.1-sol', 'gpt-6-astra', codexCandidates(catalog, loadCodexPolicy(f.env, catalog).router.allowAstra)],
     ] as const) {
       const offer = offerPairs({ baseline: { model: baseline, effort: 'high' }, candidates, model: true, effort: true, upgrade: .8, downgrade: .6 })!;

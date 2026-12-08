@@ -17,18 +17,18 @@ describe('shared automatic child eligibility and ownership', () => {
       const build = spawnSync(process.execPath, [join(root, 'node_modules/typescript/bin/tsc'), '-p', join(root, 'tsconfig.json'), '--outDir', join(staged, 'dist')], { encoding: 'utf8' });
       expect(build.status, build.stdout + build.stderr).toBe(0);
       const link = join(dir, 'installed plugin'); symlinkSync(staged, link);
-      const result = spawnSync(process.execPath, [join(link, 'dist/dispatch-policy.js'), 'root', 'tool', 'opus', 'false', 'jev-gate:worker', 'true', ''], { env, encoding: 'utf8' });
+      const result = spawnSync(process.execPath, [join(link, 'dist/dispatch-policy.js'), 'root', 'tool', 'opus', 'jev-gate:worker', 'true', ''], { env, encoding: 'utf8' });
       expect(result.status, result.stderr).toBe(0); expect(JSON.parse(result.stdout)).toEqual({ model: 'claude-opus-5-5', effort_edit: { kind: 'set', value: 'high' } });
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
-  it.each(Object.keys(OWNED_AGENTS))('does not inherit a restricted model in %s',agent=>{
+  it.each(Object.keys(OWNED_AGENTS))('runs a worker on its own Fable model and never on a retired one in %s',agent=>{
     const dir=mkdtempSync(join(tmpdir(),'jev-dispatch-')); const env={JEV_GATE_STATE_DIR:dir};
     try {
       const profile=OWNED_AGENTS[agent]!;
       updateJob(env,'root',()=>{const state=newGeneration(null,'root','prompt','orchestrated').state;return {...state,current:reserve(state.current,'tool',{role:profile.role,taskId:null,contractHash:null,rev:null,tier:profile.tier,attempt:1,deliverables:[]})};});
-      expect(dispatchPolicy('root','tool','fable',false,env,agent)).toMatchObject({deny:expect.stringContaining('main session')});
+      expect(dispatchPolicy('root','tool','fable',env,agent)).toMatchObject({model:'claude-fable-5-2'});
+      expect(dispatchPolicy('root','tool','claude-opus-5',env,agent)).toMatchObject({deny:expect.stringContaining('main session')});
       const job=readJob(env,'root'); expect(job.ok&&job.value?.current).toMatchObject({active:{},root_fallback:true});
-      expect(dispatchPolicy('root','tool','fable',true,env,agent)).toMatchObject({model:'claude-fable-5-2'});
     } finally {rmSync(dir,{recursive:true,force:true});}
   });
   it.each(['codex','background','launch-pending'] as const)('preserves %s reservations without a confirmed unstarted boundary',kind=>{
@@ -39,7 +39,7 @@ describe('shared automatic child eligibility and ownership', () => {
         const current=reserve(state.current,'tool',{role:'worker',taskId:null,contractHash:null,rev:null,tier:'standard',attempt:1,deliverables:['src/x.ts']});
         return {...state,current:{...current,active:{tool:{...current.active.tool!,...extra}}}};
       });
-      expect(dispatchPolicy('root','tool','fable',false,env,'jev-gate:worker')).toMatchObject({deny:expect.stringContaining('protected')});
+      expect(dispatchPolicy('root','tool','claude-opus-5',env,'jev-gate:worker')).toMatchObject({deny:expect.stringContaining('protected')});
       const job=readJob(env,'root'); expect(job.ok&&job.value?.current.active.tool).toBeTruthy();
     } finally {rmSync(dir,{recursive:true,force:true});}
   });
