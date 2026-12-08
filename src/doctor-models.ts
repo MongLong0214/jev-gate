@@ -48,7 +48,7 @@ export const claudeModelInventory = (env: Env, cwd: string): Promise<ModelInvent
   child.stdin.write(JSON.stringify({ type: 'control_request', request_id: 'jev-doctor-models', request: { subtype: 'initialize' } }) + '\n');
 });
 export interface ModelCompatibility { model: string; resolved: string | null; requestedEfforts: string[]; hostEfforts: string[] | null; unsupportedEfforts: string[]; state: 'compatible' | 'incompatible' | 'unverified' | 'excluded'; reason: string }
-export const claudeCompatibility = (inventory: ModelInventory, version: string | null, configured: readonly { model: string; effort?: SymbolicEffort | null }[], allowFable: boolean): ModelCompatibility[] => {
+export const claudeCompatibility = (inventory: ModelInventory, version: string | null, configured: readonly { model: string; effort?: SymbolicEffort | null }[]): ModelCompatibility[] => {
   const requested = new Map<string, Set<string>>();
   for (const f of MODEL_FACTS.filter(f => !f.legacy)) requested.set(f.ids[0]!, new Set(f.unconditionalEffort));
   for (const row of configured) { const set = requested.get(row.model) ?? new Set<string>(); if (row.effort) set.add(row.effort); requested.set(row.model, set); }
@@ -62,8 +62,7 @@ export const claudeCompatibility = (inventory: ModelInventory, version: string |
     const baseOnly = !found && facts && splitModelId(model).suffix ? inventory.models.find(m => factsOf(m.id) === facts && splitModelId(m.id).suffix === '') : undefined;
     const efforts = [...effortSet]; const unsupported = found?.efforts ? efforts.filter(e => !found.efforts!.includes(e)) : [];
     let state: ModelCompatibility['state'] = 'unverified', reason = 'CLI inventory unavailable or incomplete';
-    if (facts?.family === 'fable' && !allowFable && !configured.some(c => c.model === model)) { state = 'excluded'; reason = 'automatic Fable selection is off'; }
-    else if (facts?.legacy) { state = 'incompatible'; reason = 'retired model is not a new automatic routing target'; }
+    if (facts?.legacy) { state = 'incompatible'; reason = 'retired model is not a new automatic routing target'; }
     else if (supportedHost(minimum) === false) { state = 'incompatible'; reason = `requires Claude Code 2.1.${minimum} or newer; run claude update`; }
     else if (inventory.error !== null) { reason = 'CLI inventory is unavailable or invalid; conflicting capabilities remain unverified'; }
     else if (baseOnly) { reason = 'CLI advertises the base model but not this context variant; variant support remains unverified'; }

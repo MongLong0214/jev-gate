@@ -7,7 +7,7 @@ import { claudeCandidates } from '../../mods/router/hooks/candidates.ts';
 import { claudeAgentToolModel, factsOf, sameModel, MODEL_FACTS } from '../../src/claude-models.ts';
 import { choice } from './fake-engine.ts';
 import type { PairOffer } from '../../src/router-selection.ts';
-const claudeOffer = (baseline = 'claude-opus-5-5', effort: string | null = 'high', mutable = true) => offerPairs({ baseline: { model: baseline, effort }, candidates: claudeCandidates({ baseline, aliases: {}, allowFable: false }), model: true, effort: mutable, upgrade: .8, downgrade: .6 })!;
+const claudeOffer = (baseline = 'claude-opus-5-5', effort: string | null = 'high', mutable = true) => offerPairs({ baseline: { model: baseline, effort }, candidates: claudeCandidates({ baseline, aliases: {} }), model: true, effort: mutable, upgrade: .8, downgrade: .6 })!;
 const exactAnswers = (o: PairOffer, selected = 'claude-sonnet-5-5', probability = .7, risk = 'ordinary', control = 1) => Object.fromEntries(Object.entries(o.questions).map(([name, q]) => [name, q.type === 'choice' ? { type: 'choice', choice: name === 'model' ? selected : name === 'control' ? 'task_clear' : risk, confidence: name === 'model' ? probability : name === 'control' ? control : 1, probabilities: Object.fromEntries(Object.keys(q.criteria).map(k => [k, name === 'model' ? k === selected ? probability : k === '__keep__' ? 1 - probability : 0 : k === (name === 'control' ? 'task_clear' : risk) ? name === 'control' ? control : 1 : k === 'unclear' && name === 'control' ? 1 - control : 0])) } : { type: 'score', probabilities: Object.fromEntries(q.criteria.map((s, i) => [i, s.startsWith('Strong reasoning') ? 1 : 0])) }]));
 describe('Claude and Codex routing role parity', () => {
   const native = [
@@ -18,7 +18,7 @@ describe('Claude and Codex routing role parity', () => {
   ].map(m => ({ ...m, supportedReasoningEfforts: ['low', 'medium', 'high', 'max'].map(reasoningEffort => ({ reasoningEffort })) }));
   it.each(['root', 'child', 'spawn'] as const)('keeps another tool or agent model instruction out of the caller lock in both hosts: %s', scope => {
     const offers = [
-      offerPairs({ baseline: { model: 'claude-opus-5-5', effort: 'high' }, candidates: claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {}, allowFable: false }), model: true, effort: true, upgrade: .8, downgrade: .6, scope })!,
+      offerPairs({ baseline: { model: 'claude-opus-5-5', effort: 'high' }, candidates: claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {} }), model: true, effort: true, upgrade: .8, downgrade: .6, scope })!,
       offerPairs({ baseline: { model: 'gpt-6.1-sol', effort: 'high' }, candidates: codexCandidates(native, false), model: true, effort: true, upgrade: .8, downgrade: .6, scope })!,
     ];
     for (const offer of offers) {
@@ -204,17 +204,17 @@ describe('candidate-local pair selection', () => {
 });
 describe('bounded context and truthful discovery', () => {
   it.each([undefined, NaN, Infinity, -1, 136_000, 200_000])('keeps smaller-window roots out when context cannot fit: %s', contextTokens => {
-    const cs = claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {}, allowFable: false, ...(contextTokens !== undefined ? { inputUpperBound: contextTokens, requestCompatible: true } : {}) });
+    const cs = claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {}, ...(contextTokens !== undefined ? { inputUpperBound: contextTokens, requestCompatible: true } : {}) });
     expect(cs.some(c => c.id.includes('haiku-4-5'))).toBe(false);
   });
   it('excludes legacy Haiku even with a fitting bound and offers current Haiku with its published role', () => {
-    const cs = claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {}, allowFable: false, inputUpperBound: 22_000, requestCompatible: true });
+    const cs = claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {}, inputUpperBound: 22_000, requestCompatible: true });
     expect(cs.some(c => c.id.includes('haiku-4-5'))).toBe(false);
     expect(cs.find(c => c.id === 'claude-haiku-5-5')).toMatchObject({ efforts: ['low', 'medium', 'high'], description: expect.stringContaining('latency-sensitive') });
     expect(cs.find(c => c.id === 'claude-sonnet-5-5')?.description).toContain('combination of speed and intelligence');
   });
   it('offers account-allowed Haiku 5.5 to a 1M root without a smaller-window bound, using its own effort contract', () => {
-    const args = { baseline: 'claude-opus-5-5', aliases: {}, allowFable: false, hostBase: '2.1.293', available: ['claude-opus-5-5', 'claude-haiku-5-5'] };
+    const args = { baseline: 'claude-opus-5-5', aliases: {}, hostBase: '2.1.293', available: ['claude-opus-5-5', 'claude-haiku-5-5'] };
     const cs = claudeCandidates(args);
     expect(cs.map(c => c.id)).toEqual(['claude-opus-5-5', 'claude-haiku-5-5']);
     expect(cs[1]).toMatchObject({ rank: 0, efforts: ['low', 'medium', 'high'], omitEffort: false });
@@ -253,10 +253,10 @@ describe('bounded context and truthful discovery', () => {
   });
   it('filters restricted families exactly and preserves a manually selected root', () => {
     expect(isAstra('gpt-6.1-astra')).toBe(true); expect(isAstra('fake-gpt-6-astra-copy')).toBe(false);
-    const cs = claudeCandidates({ baseline: 'claude-fable-5-2', aliases: {}, allowFable: false });
+    const cs = claudeCandidates({ baseline: 'claude-fable-5-2', aliases: {} });
     expect(cs.map(c => c.id)).toContain('claude-fable-5-2'); expect(cs.map(c => c.id)).not.toContain('claude-fable-5');
     expect(cs.map(c => c.id)).toContain('claude-opus-5-5');
-    expect(claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {}, allowFable: false }).some(c => c.id.startsWith('claude-fable'))).toBe(false);
+    expect(claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {} }).some(c => c.id.startsWith('claude-fable'))).toBe(false);
   });
 });
 
@@ -272,6 +272,6 @@ describe('ordered effort probability mass', () => {
   });
   it('does not manufacture an answer for a single effort or an unknown current-model capability',()=>{
     expect(offerPairs({baseline:{model:'fixture-A',effort:'high'},candidates:[{...candidates[0]!,efforts:['high']}],model:true,effort:true,upgrade:.8,downgrade:.6})).toBeNull();
-    const cs=claudeCandidates({baseline:'unknown-provider',aliases:{},allowFable:false}); expect(cs).toEqual([]);
+    const cs=claudeCandidates({baseline:'unknown-provider',aliases:{}}); expect(cs).toEqual([]);
   });
 });

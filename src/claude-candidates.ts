@@ -40,7 +40,7 @@ export const claudeContextFits = (baseline: string, target: string, tokens?: num
     tokens + candidate.maxOutputTokens < candidate.contextTokens;
 };
 export const claudeCandidates = (args: {
-  baseline: string; available?: readonly string[]; aliases: ModelAliases; allowFable: boolean; hostBase?: string;
+  baseline: string; available?: readonly string[]; aliases: ModelAliases; hostBase?: string;
   scope?: 'root' | 'spawn'; preferences?: readonly string[]; switches?: readonly { from: string; to: string }[];
   inputUpperBound?: number; requestCompatible?: boolean; excluded?: Record<string, number>;
 }): RouteCandidate[] => {
@@ -56,7 +56,7 @@ export const claudeCandidates = (args: {
     if (id !== baseId) {
       if (!base && args.scope !== 'spawn') reason = 'baseline_unknown';
       else if (f.legacy) reason = 'legacy_model';
-      else if (!claudeTargetAllowed(id, args.allowFable)) reason = 'fable_disabled_by_config';
+      else if (!claudeTargetAllowed(id, baseId)) reason = 'fable_above_baseline';
       else if (!claudeModelAllowed(id, args.available, args.aliases)) reason = 'model_not_allowed';
       else if (args.scope !== 'spawn' && base && f.contextTokens < base.contextTokens) {
         if (args.requestCompatible !== true || args.inputUpperBound === undefined || !Number.isFinite(args.inputUpperBound) || args.inputUpperBound < 0) reason = 'context_unverified';

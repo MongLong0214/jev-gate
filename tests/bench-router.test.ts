@@ -5,7 +5,7 @@ import { acceptDecision, acceptPick, BASELINE, ordered, summarize, testHash, wil
 import { claudeCandidates } from '../src/claude-candidates.js';
 import { offerRoute } from '../src/router-selection.js';
 
-const offer = offerRoute({ baseline: { ...BASELINE }, candidates: claudeCandidates({ baseline: BASELINE.model, aliases: {}, allowFable: false }), model: true, effort: true, upgrade: 0.8, downgrade: 0.6, scope: 'root' })!;
+const offer = offerRoute({ baseline: { ...BASELINE }, candidates: claudeCandidates({ baseline: BASELINE.model, aliases: {} }), model: true, effort: true, upgrade: 0.8, downgrade: 0.6, scope: 'root' })!;
 const capability = (p: Record<string, number>) => {
   const probabilities = { mechanical: 0, routine: 0, complex: 0, unclear: 0, ...p };
   return { type: 'choice', choice: Object.entries(probabilities).sort((a, b) => b[1] - a[1])[0]![0], confidence: 0.9, probabilities };

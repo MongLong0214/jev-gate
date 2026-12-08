@@ -20,7 +20,7 @@ const step = (index: number, over: Partial<TurnStepEvent> = {}): TurnStepEvent =
 const COUNTS = { input_tokens: 900, output_tokens: 20, cache_read_input_tokens: 20_000, cache_creation_input_tokens: 1000 };
 async function setup(options: Record<string, boolean> = {}, respond: Responder = req => reply(req, SONNET), prompt = 'Find the cause of the failing test and repair it; preserve the public API.',
   { edit = { kind: 'keep' } as EffortEdit, first: drainFirst = true } = {}) {
-  const resolved = resolveConfig({ enabled: true, routeMainModel: false, routeMainEffort: false, allowFable: false, ...options });
+  const resolved = resolveConfig({ enabled: true, routeMainModel: false, routeMainEffort: false, ...options });
   if (!resolved.ok) throw Error(resolved.field);
   const router = createRouter(resolved.config, undefined, true);
   const f = fakeEngine({ hostBase: '2.1.293', respond });
@@ -40,7 +40,7 @@ const later = async ({ router, f }: Pick<Setup, 'router' | 'f'>, index: number, 
 
 describe('native worker inference routing', () => {
   it.each(['id', 'token'])('N1: passes the %s dispatch identity to Router ownership checks', async key => {
-    const resolved = resolveConfig({ enabled: true, allowFable: false });
+    const resolved = resolveConfig({ enabled: true });
     if (!resolved.ok) throw Error(resolved.field);
     const router = createRouter(resolved.config, undefined, true), f = fakeEngine();
     const id = '12345678-1234-4234-8234-123456789abc';
@@ -49,7 +49,7 @@ describe('native worker inference routing', () => {
     const next = vi.fn(Object.assign(async () => ({ agentId: 'child', model: OPUS }), { signal: new AbortController().signal }));
     await router.agentSpawn(f.engine, { tool_use_id: 'spawn', prompt: 'Repair src/rows.ts.' + dispatchMarker(id).replace(/(?:id|token)=/, `${key}=`),
       description: 'repair', subagentType: 'jev-gate:worker', provider: { plugin: 'jev-gate', tier: 'plugin' }, parentModel: OPUS, fork: false }, next);
-    expect(dispatch).toHaveBeenCalledExactlyOnceWith('spawn', '', false, 'jev-gate:worker', true, id);
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith('spawn', '', 'jev-gate:worker', true, id);
     expect(next).not.toHaveBeenCalled(); expect(f.sent).toHaveLength(0);
   });
 

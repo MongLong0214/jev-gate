@@ -15,7 +15,6 @@ export const OPTION_NAMES = {
   compact: COMPACT_OPTION_NAMES,
   router: {
     enabled: 'routerEnabled',
-    allowFable: 'routerAllowFable',
     routeSubagentModel: 'routeSubagentModel',
     routeExplicitSpawnModel: 'routeExplicitSpawnModel',
     routeSubagentEffort: 'routeSubagentEffort',
@@ -63,7 +62,6 @@ export const register: Register = (on, options) => {
       if (await $.env.get('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS') === undefined) await $.env.set('CLAUDE_CODE_DISABLE_BACKGROUND_TASKS', '0');
       const key = router.ok && router.config.explicitKey.kind === 'valid' ? router.config.explicitKey.value : undefined;
       if (key && !await $.env.get('TYPESAFE_API_KEY')) await $.env.set('TYPESAFE_API_KEY', key);
-      await $.env.set('CLAUDE_PLUGIN_OPTION_ROUTERALLOWFABLE', String(router.ok && router.config.allowFable));
     } catch { /* Initialization cannot interrupt the host. Command hooks also resolve the shared key. */ }
     return next(e);
   });
@@ -75,7 +73,7 @@ export const register: Register = (on, options) => {
     return e.provider.plugin === 'engine' && DEFERRED_BUILT_INS.has(e.tool) && !described.isDeferred ? { ...described, isDeferred: true } : described;
   });
 
-  const fallback = resolveConfig({ enabled: false, allowFable: false });
+  const fallback = resolveConfig({ enabled: false });
   const observer: ContextObserver = {};
   const recording = createRecordingState();
   if (router.ok) registerRouter(on, router.config, true, observer, recording);

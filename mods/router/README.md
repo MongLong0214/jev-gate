@@ -14,19 +14,11 @@ If the native request would use model A at high effort, Router can keep A/high, 
 
 Model and effort are independent. A model pin leaves effort open; an effort pin allows only models that can preserve it. When both dimensions are closed, or there is no applicable question, no Jev call is made.
 
-### Restricted automatic models
+### Fable and Astra
 
-Astra in Codex and Fable in Claude are **excluded from automatic targets by default**, including ordinary subagents, Gate workers and retries. A manual root selection remains usable and can still have its effort routed. A Claude subagent call that names the restricted model (`model: "fable"`) is also a manual selection: it runs as named, and like a manual root only its effort can be routed. It does not authorize automatic children to inherit that restricted model. An ineligible child falls back to main-session work; ownership of an already launched or uncertain worker remains protected.
+**Claude Fable has no setting.** Fable is a routing target only from a Fable baseline: a Fable session, a subagent that inherits it, or a Gate worker whose own model is Fable. From there routing works as for any model and moves the root or a child down to Opus, Sonnet or Haiku when the work allows. Routing never moves a model below Fable (Opus, Sonnet, Haiku) up to Fable: from those baselines Fable is not a candidate, so the `open_ended` option is not even asked. A Claude subagent call that names Fable (`model: "fable"`) runs as named, and only its effort is routed (#357).
 
-Only the literal boolean `true` enables the respective option. Null, strings and numbers are invalid. These are independent host/package settings, with no shared master switch:
-
-| Scope | Optional fragment |
-| --- | --- |
-| Codex `codex.json` | `{"router":{"allowAstra":true}}` |
-| Combined Claude plugin options | `{"routerAllowFable":true}` |
-| Standalone Claude Router options | `{"allowFable":true}` |
-
-A `frontier` mapping is a preference, not authorization to use a restricted family. Invalid Router configuration preserves the native root and keeps automatic restricted-family filtering conservative.
+**Codex Astra** is excluded from automatic targets by default, including ordinary subagents, Gate workers and retries; a manual Astra root remains usable. Only the literal boolean `true` enables it: `{"router":{"allowAstra":true}}` in `codex.json`, or the shared `frontierEnabled`. An ineligible Codex child falls back to main-session work; ownership of an already launched or uncertain worker remains protected.
 
 ## Candidates and efforts
 
@@ -48,7 +40,7 @@ Jev judges what the work needs; code maps that to one model and decides whether 
 
 | Option | Role | Claude (default preference) | Codex (catalog description) | Chosen for |
 | --- | --- | --- | --- | --- |
-| `open_ended` (Claude) | frontier | Fable 5.2, opt-in only | — | The most ambitious, open-ended technical work: a major refactor or migration across a large codebase, architecture of a large system, leading many parallel workers, a long unattended run, in-depth research or scientific/quantitative analysis, a novel algorithm or proof. Not everyday hard engineering (one failure's cause, a review, schema/API/permission/money changes, a production data migration, a single architecture decision) |
+| `open_ended` (Claude) | frontier | Fable 5.2, offered from a Fable baseline only | — | The most ambitious, open-ended technical work: a major refactor or migration across a large codebase, architecture of a large system, leading many parallel workers, a long unattended run, in-depth research or scientific/quantitative analysis, a novel algorithm or proof. Not everyday hard engineering (one failure's cause, a review, schema/API/permission/money changes, a production data migration, a single architecture decision) |
 | `open_problem` (Codex) | frontier | — | "frontier", "most demanding"; `gpt-6.2-astra` by its documented role; opt-in only | An open foundational problem with no known approach, where the result must be discovered and independently verified |
 | `complex` | deep | Opus 5.5 | "workhorse"; `gpt-6.2-sol` by its documented role | An uncertain cause, constraints the request does not settle, or a subtle mistake that would do serious harm: intermittent failures, finding the cause of a concurrency or caching bug, schema/API changes live clients or data depend on, production migrations, permission or money logic, migrating to a new framework or breaking major version (even with an upgrade guide), algorithms whose approach is open, large reviews, architecture |
 | `routine` | standard | Sonnet 5.5 | "balanced", "everyday" | Development whose requirements the request makes clear and checkable: a helper or test, explaining code, a fix whose cause is stated (concurrency and ordering bugs included), a feature across a few files, tracing a reproducible error, a behavior-preserving refactor, modules a detailed specification fully determines, a local file format version |
@@ -74,7 +66,7 @@ Codex adds `none`, `minimal` and host-controlled `ultra` where the catalog lists
 | Haiku 5.5 | Lookup, listing, a spelled-out edit | A mechanical change across several places | Mechanical work whose checks need care | Not offered (thinking-mode dependent) | Not offered (thinking-mode dependent) |
 | Sonnet 5.5 | Explaining a function, a stated-cause fix | Multistep implementation with clear requirements | Routine work with harder debugging or interacting constraints | Not offered (thinking-mode dependent) | Not offered (thinking-mode dependent) |
 | Opus 5.5 | A light step inside complex work | Complex work with ordinary per-step reasoning | Hard debugging, competing design constraints | Difficult proofs, subtle correctness across constraints | Never a move: kept when it is the native effort, which Router may lower |
-| Fable 5.2 (opt-in) | Same effort criteria for open-ended work | Same | Same | Same | Never a move, as Opus |
+| Fable 5.2 (Fable baseline) | Same effort criteria for open-ended work | Same | Same | Same | Never a move, as Opus |
 
 A combination is chosen in this order. Any step that does not pass keeps the native model and effort:
 
@@ -153,10 +145,9 @@ The standalone names omit the `router` prefix where listed below. Existing names
 | `routeSubagentModel` | same | true | Automatic child model selection |
 | `routeSubagentEffort` | same | true | Child inference effort selection |
 | `routeExplicitSpawnModel` | same | true | Treat an ordinary Agent model argument as a routable default |
-| `routerAllowFable` | `allowFable` | false | Restricted automatic family opt-in |
 | `typesafeApiKey` | same | unset | Sensitive key; explicit value takes precedence |
 | `routerFastModel` / `routerStandardModel` / `routerDeepModel` | `fastModel` / `standardModel` / `deepModel` | haiku / sonnet / opus | Role preferences; do not limit all candidates |
-| `routerFrontierModel` | `frontierModel` | claude-fable-5-2 | Role preference; requires opt-in for automatic use |
+| `routerFrontierModel` | `frontierModel` | claude-fable-5-2 | Role preference; offered only from a Fable baseline |
 | `routerMinUpgradeConfidence` | `minUpgradeConfidence` | 0.8 | Upgrade floor |
 | `routerMinDowngradeConfidence` | `minDowngradeConfidence` | 0.65 | Downgrade and ordinary-risk floor |
 | `routerTimeoutMs` | `timeoutMs` | 800 | Total preparation budget, 50–30000ms |

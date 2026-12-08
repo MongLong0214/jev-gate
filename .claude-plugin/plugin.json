@@ -152,12 +152,6 @@
       "type": "boolean",
       "default": true
     },
-    "routerAllowFable": {
-      "type": "boolean",
-      "title": "Router: Router: Allow automatic Fable selection",
-      "description": "Opt in to new automatic Fable model targets, including owned workers. A manually selected root remains usable when off.",
-      "default": false
-    },
     "compactJevEnabled": {
       "title": "Compact: Jev task dependencies",
       "description": "Prioritize optional old successful results needed for the current task, within the same digest budget. Failures preserve local compaction.",

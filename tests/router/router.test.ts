@@ -27,7 +27,7 @@ it('captures the Router package version at module load instead of a manually mai
 });
 
 const configOf = (options: Record<string, string | number | boolean>) => {
-  const r = resolveConfig({ enabled: true, allowFable: true, ...options });
+  const r = resolveConfig({ enabled: true, ...options });
   if (!r.ok) throw new Error(`invalid option ${r.field}`);
   return r.config;
 };
@@ -650,7 +650,8 @@ describe('root model', () => {
     await drain(router.turnStep(f.engine, step({ model: 'claude-sonnet-5-5' }), n.next));
     expect(n.calls).toEqual([step({ model: 'claude-opus-5-5' })]);
     // Current Haiku has the same 1M window, so it is a valid alternative too.
-    expect(f.logs.find(l => l.event === 'root')?.['selection']).toMatchObject({ roles: [{ role: 'fast', model: 'claude-haiku-5-5' }, { role: 'standard', model: 'claude-sonnet-5-5' }, { role: 'deep', model: 'claude-opus-5-5' }, { role: 'frontier', model: 'claude-fable-5-2' }] });
+    expect(f.logs.find(l => l.event === 'root')?.['selection']).toMatchObject({ roles: [{ role: 'fast', model: 'claude-haiku-5-5' }, { role: 'standard', model: 'claude-sonnet-5-5' }, { role: 'deep', model: 'claude-opus-5-5' }] });
+    expect((f.logs.find(l => l.event === 'root')?.['selection'] as { roles?: unknown[] } | undefined)?.roles).toHaveLength(3);
     expect(JSON.stringify(f.sent[0]?.questions['capability'])).not.toMatch(/claude|haiku|sonnet|opus|fable/i);
   });
 
@@ -794,13 +795,13 @@ describe('root model', () => {
     }));
   });
 
-  it('resolves default aliases to exact root identifiers and enables the frontier tier', async () => {
+  it('resolves default aliases to exact root identifiers and keeps a frontier answer below Fable on its strongest model', async () => {
     const router = createRouter(configOf({ routeMainModel: true, routeMainEffort: false, routeSubagentModel: false }));
     const f = fakeEngine({ respond: answering({ ...CLEAR, tier: ['frontier', 0.99] }) });
     router.turnStart({ turnId: 't1', text: TEXT });
     const n = streamNext<TurnStepEvent>();
     await drain(router.turnStep(f.engine, step({ model: 'claude-sonnet-5-5' }), n.next));
-    expect(n.calls).toEqual([step({ model: 'claude-fable-5-2' })]);
+    expect(n.calls).toEqual([step({ model: 'claude-opus-5-5' })]);
     expect(f.sent).toHaveLength(1);
   });
 });
@@ -855,7 +856,7 @@ describe('spawn model', () => {
       ['host_unverified', spawn(), { hostBase: '2.2.0' }, true],
       ['host_unverified', spawn(), { hostBase: '2.1.283-dev' }, true],
       ['host_unverified', spawn(), { hostBase: undefined }, true],
-      ['baseline_unknown', spawn({ subagentType: 'Explore', parentModel: 'claude-fable-5-2' }), {}, true],
+      ['baseline_unknown', spawn({ subagentType: 'Explore', parentModel: 'custom-model' }), {}, true],
       ['gate_routed', spawn({ subagentType: 'jev-gate:worker' }), {}, true],
       ['gate_routed', spawn({ subagentType: 'jev-gate:planner' }), {}, true],
       ['gate_routed', spawn({ prompt: 'Fix it.\n\n[Jev Gate route note] Tier: fast. Precedence: ...' }), {}, true],
@@ -1120,9 +1121,9 @@ describe('spawn model', () => {
     expect(down.logs).toContainEqual(expect.objectContaining({ event: 'spawn', from: 'claude-opus-5-5' }));
   });
 
-  it.each(['general-purpose', 'claude'])("%s: checks the host's default subagent model, not the parent's, for a restricted baseline", async type => {
+  it.each(['general-purpose', 'claude'])("%s: reads the host's default subagent model, not the parent's, as the spawn's baseline", async type => {
     const run = async (parentModel: string, subagentDefault: string, envKey: string | undefined) => {
-      const router = createRouter(configOf({ ...SPAWN_ONLY, allowFable: false }));
+      const router = createRouter(configOf(SPAWN_ONLY));
       // A move up, which the child's tools hold.
       const f = fakeEngine({ envKey, respond: answering({ ...CLEAR, tier: ['deep', 0.95], effort: ['high', 0.95] }), pins: { subagentDefault } });
       router.agentOffer(OFFER_BUILT_IN(type));
@@ -1137,16 +1138,16 @@ describe('spawn model', () => {
       expect(kept.calls).toEqual([kept.e]);
       expect(kept.f.sent).toHaveLength(key ? 1 : 0);
     }
-    // Under an Opus parent the child would run on its Fable default, which may not.
-    const refused = await run('claude-opus-5-5', 'claude-fable-5-2', undefined);
-    expect(refused.out).toEqual({ deny: 'Restricted automatic child disabled; continue in the main session.' });
-    expect(refused.calls).toEqual([]);
-    expect(refused.f.logs).toContainEqual(expect.objectContaining({ event: 'spawn_denied', reason: 'restricted_baseline' }));
+    // Under an Opus parent the child runs on its Fable default: Fable is never refused, only never routed up to.
+    const fable = await run('claude-opus-5-5', 'claude-fable-5-2', undefined);
+    expect(fable.out).toEqual({ model: 'claude-haiku-5-5', agentId: 'child' });
+    expect(fable.calls).toEqual([fable.e]);
+    expect(fable.f.logs.some(l => l.event === 'spawn_denied')).toBe(false);
   });
 
-  it('runs a restricted model the call names as named, neither replaced nor denied, without asking Jev', async () => {
+  it('runs a Fable model the call names as named, neither replaced nor denied, without asking Jev', async () => {
     for (const model of ['fable', 'claude-fable-5-2']) {
-      const router = createRouter(configOf({ ...SPAWN_ONLY, allowFable: false }));
+      const router = createRouter(configOf(SPAWN_ONLY));
       // A clear move to Opus, which the shipped bug applied silently to `model: "fable"`.
       const f = fakeEngine({ respond: answering({ ...CLEAR, tier: ['deep', 0.95], effort: ['high', 0.95] }) });
       // As the host resolves them.
@@ -1158,7 +1159,7 @@ describe('spawn model', () => {
       expect(await router.agentSpawn(f.engine, e, n.next)).toEqual({ model: 'claude-fable-5-2', agentId: 'child' });
       expect(n.calls).toEqual([e]);
       expect(f.sent).toHaveLength(0);
-      expect(f.logs).toContainEqual(expect.objectContaining({ event: 'spawn', skipped: 'explicit_restricted' }));
+      expect(f.logs).toContainEqual(expect.objectContaining({ event: 'spawn', skipped: 'explicit_fable' }));
       // The spawn asked nothing: recorded as not asked rather than an invalid answer. Its first step keeps the named
       // model and takes only the child's one effort assessment (#392).
       const first = childStep({ agentId: 'child', model: 'claude-fable-5-2' });
@@ -1169,9 +1170,9 @@ describe('spawn model', () => {
     }
   });
 
-  it('with routing off, leaves a child under a manually selected restricted root to the host', async () => {
+  it('with routing off, leaves a child under a Fable root to the host', async () => {
     // The combined plugin registers spawns for Gate dispatch even when the Router is off.
-    const router = createRouter(configOf({ enabled: false, allowFable: false }), undefined, true);
+    const router = createRouter(configOf({ enabled: false }), undefined, true);
     const f = fakeEngine({});
     router.agentOffer(OFFER_BUILT_IN('general-purpose'));
     const e = spawn({ subagentType: 'general-purpose', parentModel: 'claude-fable-5-2' });
@@ -1182,7 +1183,7 @@ describe('spawn model', () => {
   });
 
   it.each(['general-purpose', 'claude'].flatMap(type => ['project', 'plugin'].map(kind => [type, kind] as const)))("%s: a %s agent of that name is not the built-in, so the host's default does not apply to it", async (type, kind) => {
-    const router = createRouter(configOf({ ...SPAWN_ONLY, routeSubagentEffort: false, allowFable: false }));
+    const router = createRouter(configOf({ ...SPAWN_ONLY, routeSubagentEffort: false }));
     const f = fakeEngine({ respond: answering({ ...CLEAR, tier: ['deep', 0.95] }), pins: { subagentDefault: 'claude-fable-5-2' } });
     f.engine.agentModel = async () => 'opus';
     // A project's file is listed under its own source; a plugin's is a built-in listing served by another provider.
@@ -1357,7 +1358,7 @@ describe('spawn model', () => {
       }
     });
 
-    it('passes an allowed move off a restricted baseline at or below its rank, and never one above it', async () => {
+    it('passes an allowed move off a retired baseline at or below its rank, and never one above it', async () => {
       // A legacy Sonnet to the current one (same role), and a legacy Fable down to Sonnet.
       for (const parentModel of ['claude-sonnet-5', 'claude-fable-5']) expect((await run({ ...CLEAR, tier: ['standard', 0.97] }, spawn({ subagentType: 'general-purpose', parentModel }))).model, parentModel).toBe('claude-sonnet-5-5');
       const above = await run({ ...CLEAR, tier: ['deep', 0.97] }, spawn({ subagentType: 'general-purpose', parentModel: 'claude-sonnet-5' }));
@@ -1447,7 +1448,7 @@ describe('spawn model', () => {
     expect(f.logs).toContainEqual({ event: 'spawn_result', tool_use_id: 'tu1', requested: 'claude-haiku-5-5', observed: 'claude-haiku-5-5', agent_id: 'a1' });
   });
 
-  it('moves a spawn off a restricted parent model without a cost check: staying would be a denial', async () => {
+  it('moves a spawn off a retired parent model without a cost check: staying would be a denial', async () => {
     const router = createRouter(configOf(SPAWN_ONLY));
     const f = fakeEngine({ respond: answering({ ...CLEAR, tier: ['standard', 0.95] }) });
     router.agentOffer(OFFER_BUILT_IN('Explore'));
@@ -3163,15 +3164,34 @@ describe('native spawn outcome observability', () => {
 });
 
 
-it('rechecks the common frontier switch before delivering a prepared Fable root patch', async () => {
+it.each(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'])('never routes a %s root up to Fable, whatever Jev answers', async model => {
   const router=createRouter(configOf({routeMainModel:true,routeMainEffort:false,routeSubagentModel:false}));
   const f=fakeEngine({respond:answering({...CLEAR,tier:['frontier',.99]})});
-  let reads=0;f.engine.frontierEnabled=async()=>++reads===1;
   router.turnStart({turnId:'t1',text:TEXT});const n=streamNext<TurnStepEvent>();
-  await drain(router.turnStep(f.engine,step({model:'claude-sonnet-5-5'}),n.next));
-  expect(f.sent[0]?.questions.capability?.criteria).toHaveProperty('open_ended');
-  expect(n.calls[0]?.model).toBe('claude-sonnet-5-5');
-  expect(f.logs).toContainEqual(expect.objectContaining({event:'root_stop',reason:'model_not_allowed'}));
+  await drain(router.turnStep(f.engine,step({model}),n.next));
+  expect(f.sent[0]?.questions.capability?.criteria).not.toHaveProperty('open_ended');
+  expect(n.calls[0]?.model).not.toMatch(/fable/);
+});
+
+it('asks a Fable root about every model below it', async () => {
+  const router=createRouter(configOf({routeMainModel:true,routeMainEffort:false,routeSubagentModel:false}));
+  const f=fakeEngine({respond:answering({...CLEAR,tier:['fast',.99]})});
+  router.turnStart({turnId:'t1',text:TEXT});
+  await drain(router.turnStep(f.engine,step({model:'claude-fable-5-2'}),streamNext<TurnStepEvent>().next));
+  expect(Object.keys(f.sent[0]?.questions.capability?.criteria ?? {})).toEqual(['open_ended', 'complex', 'routine', 'mechanical', 'unclear']);
+});
+
+it.each(['Explore', 'general-purpose'])('routes a %s spawn under a Fable session down instead of refusing it', async type => {
+  const router = createRouter(configOf(SPAWN_ONLY));
+  const f = fakeEngine({ respond: answering({ ...CLEAR, tier: ['fast', 0.95] }) });
+  router.agentOffer(OFFER_BUILT_IN(type));
+  const e = spawn({ subagentType: type, parentModel: 'claude-fable-5-2' });
+  const n = spawnNext();
+  const out = await router.agentSpawn(f.engine, e, n.next);
+  expect(out).not.toHaveProperty('deny');
+  expect(f.logs.some(l => l.event === 'spawn_denied')).toBe(false);
+  expect(n.calls).toHaveLength(1);
+  expect(n.calls[0]?.model).toMatch(/^claude-(haiku|sonnet)-5-5$/);
 });
 
 describe('root baseline across a resume', () => {
@@ -3501,7 +3521,6 @@ describe('root baseline across a resume', () => {
   });
 
   it.each([
-    ['Fable is off', { allowFable: false }, undefined],
     ['Fable is not in the allowlist', {}, ['claude-opus-5-5']],
   ] as const)('never restores a stored native model that may not be sent: %s', async (_, extra, available) => {
     const store = new Map<string, unknown>([['session', { native: { model: 'claude-fable-5-2', effort: 'high' }, routed: { model: 'claude-opus-5-5', effort: 'high' }, drift: null, origin: 'turn.step' }]]);
@@ -3512,14 +3531,10 @@ describe('root baseline across a resume', () => {
 
   it.each([
     ['the allowlist names only Haiku', 'claude-opus-5-5', KEEP],
-    ['Fable is turned off while Jev answers', 'claude-fable-5-2', answering({ ...CLEAR, tier: ['frontier', 0.99], effort: ['xhigh', 0.99] })],
   ] as const)('never starts a main-loop subagent on a native model that may not be sent: %s', async (_, native, answer) => {
     const store = new Map<string, unknown>([['session', { native: { model: native, effort: 'xhigh' }, routed: { model: 'claude-haiku-5-5', effort: 'low' }, drift: null, origin: 'turn.step' }]]);
     let spawning = false;
-    let reads = 0;
     const resumed = processOf(store, answer, undefined, { routeSubagentModel: true });
-    // Fable is on for the spawn's first two reads, its baseline and its decision, and off once the decision is made.
-    resumed.f.engine.frontierEnabled = async () => !spawning || ++reads <= 2;
     expect(await turn(resumed, 't1', 'claude-haiku-5-5', 'medium', 40)).toEqual([[native, 'xhigh'], [native, 'xhigh']]);
     if (native === 'claude-opus-5-5') resumed.f.allowed.models = ['claude-haiku-5-5'];
     spawning = true;

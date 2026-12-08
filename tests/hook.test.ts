@@ -1567,7 +1567,7 @@ describe('traces', () => {
 
   it('records changed_default true only when the applied outcome differs from the no-Jev outcome (A17)', async () => {
     const dir = join(tmp, 'trace-changed');
-    const env = makeEnv({ JEV_GATE_TRACE_DIR: dir, CLAUDE_PLUGIN_OPTION_ROUTERALLOWFABLE: 'true' });
+    const env = makeEnv({ JEV_GATE_TRACE_DIR: dir });
     const fetchImpl = fakeJev({ route: 'deep', basis: 'unresolved_contract_reasoning' });
     await seedDispatched(env, fetchImpl);
     const records = readdirSync(dir).map((f) => JSON.parse(readFileSync(join(dir, f), 'utf8')) as Record<string, unknown>);
@@ -1906,7 +1906,7 @@ describe('receipt selection and observation keys (2026-09-20)', () => {
 
   it('records the model each decision asked for, and records none where it asked for none', async () => {
     const dir = join(tmp, 'trace-model');
-    const env = makeEnv({ JEV_GATE_TRACE_DIR: dir, CLAUDE_PLUGIN_OPTION_ROUTERALLOWFABLE: 'true' });
+    const env = makeEnv({ JEV_GATE_TRACE_DIR: dir });
     const fetchImpl = fakeJev({ route: 'deep', basis: 'unresolved_contract_reasoning' });
     const patched = await seedDispatched(env, fetchImpl);
     const decision = (role: string): Record<string, unknown> =>

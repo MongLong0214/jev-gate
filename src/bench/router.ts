@@ -1,7 +1,7 @@
 /**
  * Router capability eval after dirien/jev-router docs/evaluation.md (Apache-2.0): labelled requests from
  * `bench/router/golden.json`, each asked as a fresh root turn with the same candidates, questions and selection the Router
- * uses (baseline opus/xhigh, frontier off, default floors). Every item is asked three ways: the role question with the
+ * uses (baseline opus/xhigh, default floors). Every item is asked three ways: the role question with the
  * options cheapest first, the same question most capable first, and the v0.8.21 pair question as the control. Two
  * selection rules are read offline from each role answer: the shipped ordered cumulative mass, and dirien's per-role
  * accept bars. The test split is frozen by hash before any tuning; `run --split test` refuses a changed one.
@@ -10,11 +10,11 @@
  * labels and the pinned Jev version only; thresholds need refitting when `jevModel` changes. Price weights are list
  * input prices relative to the baseline, an estimate that ignores token counts and effort.
  *
- * The `frontier` split, and any split run with `--frontier`, offers the opted-in frontier candidate as well, to measure how
- * often the frontier role is chosen and whether it takes work from the deep role.
+ * The `frontier` split asks the same offer: from an Opus baseline routing never offers Fable, so it measures how often
+ * open-ended work is read as complex and kept on Opus.
  *
  * Usage:
- *   node dist/bench/router.js run    --split dev|test|spawn|frontier --out FILE [--frontier] [--concurrency 3] [--deadline-ms 30000] [--golden FILE]
+ *   node dist/bench/router.js run    --split dev|test|spawn|frontier --out FILE [--concurrency 3] [--deadline-ms 30000] [--golden FILE]
  *   node dist/bench/router.js report --out FILE
  */
 import { createHash } from 'node:crypto';
@@ -46,8 +46,9 @@ export interface ItemRecord { id: string; split: string; label: string; effort_r
 const defaultGolden = (): string => join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'bench', 'router', 'golden.json');
 export const testHash = (items: readonly Item[]): string => createHash('sha256').update(JSON.stringify(items.filter(i => i.split === 'test'))).digest('hex');
 
-const candidates = (allowFable = false) => claudeCandidates({ baseline: BASELINE.model, aliases: {}, allowFable });
-const rankOf = (model: string): number => candidates(true).find(c => c.id === model)?.rank ?? -1;
+const candidates = () => claudeCandidates({ baseline: BASELINE.model, aliases: {} });
+/** Every family's rank, Fable's too: read from a Fable baseline, the only one Fable is offered from. */
+const rankOf = (model: string): number => claudeCandidates({ baseline: 'claude-fable-5-2', aliases: {} }).find(c => c.id === model)?.rank ?? -1;
 /** The Claude frontier option's key differs from the shared one; both label the frontier rank. */
 const optionLabel = (option: string | null): string | null => option === 'open_ended' ? 'open_problem' : option;
 const routeOf = (d: PairDecision): Route => {
@@ -174,8 +175,7 @@ const run = async (argv: string[]): Promise<void> => {
   const apiKey = resolveApiKey(process.env);
   if (!apiKey) throw new Error('no Jev API key');
   const deadlineMs = Number(flag(argv, '--deadline-ms') ?? 30000), concurrency = Number(flag(argv, '--concurrency') ?? 3);
-  const frontier = split === 'frontier' || argv.includes('--frontier');
-  const args = { baseline: { ...BASELINE }, candidates: candidates(frontier), model: true, effort: true, upgrade: 0.8, downgrade: 0.6, scope: split === 'spawn' ? 'spawn' as const : 'root' as const };
+  const args = { baseline: { ...BASELINE }, candidates: candidates(), model: true, effort: true, upgrade: 0.8, downgrade: 0.6, scope: split === 'spawn' ? 'spawn' as const : 'root' as const };
   const role = offerRoute(args), pair = offerPairs(args);
   if (!role?.roles || !pair) throw new Error('no role offer for the baseline');
   const offers: Record<Arm, PairOffer> = { cheapest_first: ordered(role, false), capable_first: ordered(role, true), pair };
@@ -193,7 +193,7 @@ const run = async (argv: string[]): Promise<void> => {
     }
   };
   await Promise.all(Array.from({ length: Math.max(1, concurrency) }, worker));
-  process.stdout.write(JSON.stringify({ split, frontier, items: items.length, jev_model: DEFAULT_CONFIG.jevModel, test_sha256: testHash(golden.items), ...summarize(records) }, null, 2) + '\n');
+  process.stdout.write(JSON.stringify({ split, items: items.length, jev_model: DEFAULT_CONFIG.jevModel, test_sha256: testHash(golden.items), ...summarize(records) }, null, 2) + '\n');
 };
 
 const isMainModule = (): boolean => typeof process.argv[1] === 'string' && resolve(process.argv[1]) === fileURLToPath(import.meta.url);
@@ -201,6 +201,6 @@ if (isMainModule()) {
   const argv = process.argv.slice(2);
   const main = argv[0] === 'run' ? run(argv.slice(1))
     : argv[0] === 'report' && flag(argv, '--out') ? Promise.resolve(void process.stdout.write(JSON.stringify(summarize(readRecords(flag(argv, '--out')!)), null, 2) + '\n'))
-    : Promise.resolve(void (process.stdout.write('usage: node dist/bench/router.js run --split dev|test|spawn|frontier --out FILE [--frontier] [--concurrency 3] [--deadline-ms 30000] [--golden FILE]\n       node dist/bench/router.js report --out FILE\n'), process.exitCode = 2));
+    : Promise.resolve(void (process.stdout.write('usage: node dist/bench/router.js run --split dev|test|spawn|frontier --out FILE [--concurrency 3] [--deadline-ms 30000] [--golden FILE]\n       node dist/bench/router.js report --out FILE\n'), process.exitCode = 2));
   main.catch((err: unknown) => { process.stderr.write(`bench router: ${err instanceof Error ? err.message : String(err)}\n`); process.exitCode = 1; });
 }

@@ -124,11 +124,11 @@ it.each(['tool_editing_floor', 'tool_read_only', 'tool_editing', 'not_checked', 
 
 it('keeps raw hook diagnostics folded while the decision and its cause remain human readable (#330)', () => {
   const p = page(), diagnostic = 'loaded hook version 0.8.33 · 0123456789abcdef';
-  p.push(snapshot([run('diag', 'codex', [step('d', 'router', 'host', { summary: 'legacy_model', cause: 'fable_disabled_by_config', state: 'error', details: [diagnostic], routing: { scope: 'root', baseline: 'gpt-6.1-sol', modelReason: 'fable_disabled_by_config', effortReason: 'selected' } })])]));
+  p.push(snapshot([run('diag', 'codex', [step('d', 'router', 'host', { summary: 'legacy_model', cause: 'fable_above_baseline', state: 'error', details: [diagnostic], routing: { scope: 'root', baseline: 'gpt-6.1-sol', modelReason: 'fable_above_baseline', effortReason: 'selected' } })])]));
   go(p, 'diag');
   const detail = p.get('step-detail'), raw = detail.querySelector('details.raw')!;
-  expect(raw.hasAttribute('open')).toBe(false); expect(raw.textContent).toContain(diagnostic); expect(raw.textContent).toContain('fable_disabled_by_config');
-  expect(detail.querySelector('dl')!.textContent).not.toMatch(/loaded.hook|0123456789abcdef|legacy_model|fable_disabled_by_config/);
+  expect(raw.hasAttribute('open')).toBe(false); expect(raw.textContent).toContain(diagnostic); expect(raw.textContent).toContain('fable_above_baseline');
+  expect(detail.querySelector('dl')!.textContent).not.toMatch(/loaded.hook|0123456789abcdef|legacy_model|fable_above_baseline/);
   expect(detail.querySelector('dl')!.textContent).toContain('이전 모델 기록');
 });
 

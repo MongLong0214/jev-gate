@@ -122,9 +122,15 @@ export interface RootSwitch {
   to: string;
 }
 
-/** Restricted automatic family, including known canonical versions; unrelated strings never match. */
+/** The Fable family, including known canonical versions; unrelated strings never match. */
 export const isFable = (id: string): boolean => factsOf(id)?.family === 'fable' || /^(?:anthropic\.)?claude-fable-\d+(?:-\d+)*(?:@\d{8})?(?:\[1m\])?$/.test(id);
-export const claudeTargetAllowed = (id: string, allowFable: boolean): boolean => factsOf(id)?.legacy !== true && (allowFable || !isFable(id));
+/** A model that may still be sent: retired versions are not. An unknown custom ID is the host's to judge. */
+export const claudeModelCurrent = (id: string): boolean => factsOf(id)?.legacy !== true;
+/**
+ * A routing target from `baseline`: a current model, and Fable only when the baseline already is Fable. A Fable session or
+ * call is routed down like any other, but routing never moves another model up to Fable.
+ */
+export const claudeTargetAllowed = (id: string, baseline: string): boolean => claudeModelCurrent(id) && (!isFable(id) || isFable(baseline));
 
 /**
  * An agent file's `---` block as flat `key: value` fields, plus the items of any key written as a YAML block list

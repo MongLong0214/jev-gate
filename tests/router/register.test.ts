@@ -155,7 +155,7 @@ describe('register', () => {
     expect([...(await registered({ enabled: true, routeSubagentModel: false, routeSubagentEffort: false })).keys()].sort()).toEqual(['session.compact', 'session.end', 'turn.complete', 'turn.start', 'turn.step']);
   });
 
-  it.each([false, true])('reads the common frontier switch through Function Hooks: %s', async enabled => {
+  it.each([false, true])('never offers an Opus spawn Fable, whatever the common frontier switch says: %s', async enabled => {
     const host = fakeHost({ env: { HOME:'/owner', TYPESAFE_API_KEY:FAKE_KEY }, files:{'/owner/.config/jev-gate/config.json':JSON.stringify({version:5,frontierEnabled:enabled})} });
     let offered=false;
     const fetch=host.$.http.fetch;
@@ -163,8 +163,8 @@ describe('register', () => {
       offered=init.body.includes('"open_ended"');
       return fetch(url,init);
     };
-    await spawnThrough(await registered({enabled:true,allowFable:!enabled}),host);
-    expect(offered).toBe(enabled);
+    await spawnThrough(await registered({enabled:true}),host);
+    expect(offered).toBe(false);
   });
 
   it('reads a custom agent\'s model from the project file first, then the user agents directory, never there for a plugin agent', async () => {
@@ -429,7 +429,7 @@ describe('owned dispatch through the packaged policy process (#211)', () => {
     const runs: boolean[] = [];
     Object.assign(host.$.session, { id: async () => 'root' });
     Object.assign(host.$, { plugin: { root }, process: { run: async (argv: string[]) => {
-      const eligible = argv[7] === 'true'; runs.push(eligible);
+      const eligible = argv[6] === 'true'; runs.push(eligible);
       const failure = o.fail?.(eligible);
       if (failure === 'timeout') throw new Error('still running at its timeout');
       if (failure === 'exit') return { exitCode: 1, stdout: '', stderr: 'failed' };
@@ -487,10 +487,10 @@ describe('owned dispatch through the packaged policy process (#211)', () => {
     expect([r.calls, r.runs, r.denials, r.kept]).toEqual([['claude-haiku-5-5'], [true], [], true]);
   });
 
-  it.each([false, true])('keeps the frontier opt-in for an owned frontier pair: %s', async enabled => {
+  it.each([false, true])('delivers an owned Fable pair whatever the common frontier switch says: %s', async enabled => {
     const r = await dispatch({ agent: 'jev-gate:worker-frontier', pair: 'claude-fable-5-2', event: { ...OWNED, subagentType: 'jev-gate:worker-frontier', model: undefined },
       files: { '/owner/.config/jev-gate/config.json': JSON.stringify({ version: 5, frontierEnabled: enabled }) } });
-    expect(r.out).toEqual(enabled ? { model: 'claude-fable-5-2', agentId: 'child' } : { deny: NO_MODEL });
-    expect([r.calls, r.runs, r.denials, r.kept]).toEqual(enabled ? [['claude-fable-5-2'], [true], [], true] : [[], [true], denial('policy_denied', 'jev-gate:worker-frontier'), false]);
+    expect(r.out).toEqual({ model: 'claude-fable-5-2', agentId: 'child' });
+    expect([r.calls, r.runs, r.denials, r.kept]).toEqual([['claude-fable-5-2'], [true], [], true]);
   });
 });

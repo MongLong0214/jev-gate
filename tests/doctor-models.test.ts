@@ -23,35 +23,35 @@ function fixture(host: 'claude' | 'codex', rows: unknown[], delayedVersion = fal
 }
 describe('Doctor native model and effort compatibility', () => {
   it('rejects Haiku 5.5 on a pre-2.1.293 CLI even if a synthetic inventory advertises it', () => {
-    const row = claudeCompatibility(parseClaudeInventory(claudeModels), '2.1.292', [], false).find(v => v.model === 'claude-haiku-5-5')!;
+    const row = claudeCompatibility(parseClaudeInventory(claudeModels), '2.1.292', []).find(v => v.model === 'claude-haiku-5-5')!;
     expect(row.state).toBe('incompatible'); expect(row.reason).toContain('2.1.293');
   });
   it('detects a stale haiku alias resolving to 4.5 and does not approve its effort', () => {
     const inventory = parseClaudeInventory([{ value: 'haiku', resolvedModel: 'claude-haiku-4-5', supportsEffort: false }]);
-    const row = claudeCompatibility(inventory, '2.1.294', [{ model: 'haiku', effort: 'low' }], false).find(v => v.model === 'haiku')!;
+    const row = claudeCompatibility(inventory, '2.1.294', [{ model: 'haiku', effort: 'low' }]).find(v => v.model === 'haiku')!;
     expect(row.state).toBe('incompatible'); expect(row.reason).toContain('resolves to claude-haiku-4-5'); expect(row.unsupportedEfforts).toEqual(['low']);
   });
   it('checks every offered effort and keeps missing capability fields unknown', () => {
     const inventory = parseClaudeInventory(claudeModels);
-    const row = claudeCompatibility(inventory, '2.1.294', [{ model: 'claude-haiku-5-5', effort: 'max' }], false).find(v => v.model === 'claude-haiku-5-5')!;
+    const row = claudeCompatibility(inventory, '2.1.294', [{ model: 'claude-haiku-5-5', effort: 'max' }]).find(v => v.model === 'claude-haiku-5-5')!;
     expect(row.unsupportedEfforts).toEqual(['max']); expect(row.state).toBe('incompatible');
     const unknown = parseClaudeInventory([{ value: 'haiku', resolvedModel: 'claude-haiku-5-5' }]);
-    expect(claudeCompatibility(unknown, '2.1.294', [], false).find(v => v.model === 'claude-haiku-5-5')?.state).toBe('unverified');
+    expect(claudeCompatibility(unknown, '2.1.294', []).find(v => v.model === 'claude-haiku-5-5')?.state).toBe('unverified');
   });
   it('marks missing targets as incompatible only in a complete inventory', () => {
-    expect(claudeCompatibility(parseClaudeInventory(claudeModels), '2.1.294', [], false).find(v => v.model === 'claude-opus-5-5')?.state).toBe('incompatible');
-    expect(claudeCompatibility({ models: [], complete: false, error: 'unavailable' }, '2.1.294', [], false).find(v => v.model === 'claude-opus-5-5')?.state).toBe('unverified');
+    expect(claudeCompatibility(parseClaudeInventory(claudeModels), '2.1.294', []).find(v => v.model === 'claude-opus-5-5')?.state).toBe('incompatible');
+    expect(claudeCompatibility({ models: [], complete: false, error: 'unavailable' }, '2.1.294', []).find(v => v.model === 'claude-opus-5-5')?.state).toBe('unverified');
   });
   it('checks current Opus and Fable host introductions from the shared model table', () => {
-    const rows = claudeCompatibility({ models: [], complete: false, error: 'unavailable' }, '2.1.256', [{ model: 'claude-fable-5-2', effort: 'max' }], true);
+    const rows = claudeCompatibility({ models: [], complete: false, error: 'unavailable' }, '2.1.256', [{ model: 'claude-fable-5-2', effort: 'max' }]);
     expect(rows.find(r => r.model === 'claude-opus-5-5')?.reason).toContain('2.1.280');
     expect(rows.find(r => r.model === 'claude-fable-5-2')?.reason).toContain('2.1.321');
   });
   it('does not mistake an unlisted context variant for a missing base model', () => {
     const inventory = parseClaudeInventory([{ value: 'opus', resolvedModel: 'claude-opus-5-5', supportedEffortLevels: ['low', 'medium', 'high', 'xhigh', 'max'] }]);
-    const row = claudeCompatibility(inventory, '2.1.294', [{ model: 'claude-opus-5-5[1m]', effort: 'high' }], false).find(c => c.model.endsWith('[1m]'))!;
+    const row = claudeCompatibility(inventory, '2.1.294', [{ model: 'claude-opus-5-5[1m]', effort: 'high' }]).find(c => c.model.endsWith('[1m]'))!;
     expect(row.state).toBe('unverified'); expect(row.reason).toContain('context variant');
-    expect(claudeCompatibility(inventory, '2.1.279', [{ model: 'claude-opus-5-5[1m]' }], false).find(c => c.model.endsWith('[1m]'))?.state).toBe('incompatible');
+    expect(claudeCompatibility(inventory, '2.1.279', [{ model: 'claude-opus-5-5[1m]' }]).find(c => c.model.endsWith('[1m]'))?.state).toBe('incompatible');
   });
   it('queries actual Claude control protocol without a user message or permission change', async () => {
     const fake = fixture('claude', claudeModels), inventory = await claudeModelInventory(fake.env, fake.dir);
@@ -89,18 +89,18 @@ describe('Doctor native model and effort compatibility', () => {
     ]) for (const rows of [[supported, conflicting], [conflicting, supported]]) {
       const inventory = parseClaudeInventory(rows);
       expect(inventory.complete).toBe(false);
-      expect(claudeCompatibility(inventory, '2.1.294', [], false).find(c => c.model === 'claude-haiku-5-5')?.state).toBe('unverified');
+      expect(claudeCompatibility(inventory, '2.1.294', []).find(c => c.model === 'claude-haiku-5-5')?.state).toBe('unverified');
     }
     const agreeing = parseClaudeInventory([supported, { ...supported, value: 'default' }]);
     expect(agreeing.complete).toBe(true);
-    expect(claudeCompatibility(agreeing, '2.1.294', [], false).find(c => c.model === 'claude-haiku-5-5')?.state).toBe('compatible');
+    expect(claudeCompatibility(agreeing, '2.1.294', []).find(c => c.model === 'claude-haiku-5-5')?.state).toBe('compatible');
     const malformed = parseClaudeInventory([supported, {}]);
-    expect(claudeCompatibility(malformed, '2.1.294', [], false).find(c => c.model === 'claude-haiku-5-5')?.state).toBe('unverified');
+    expect(claudeCompatibility(malformed, '2.1.294', []).find(c => c.model === 'claude-haiku-5-5')?.state).toBe('unverified');
   });
   it.each([{ supportsEffort: 'true' }, { resolvedModel: false }, { supportedEffortLevels: ['low', 'low'] }, { supportedEffortLevels: null }, { supportsEffort: false, supportedEffortLevels: ['low'] }])('preserves unknown for malformed Claude capability fields: %j', invalid => {
     const inventory = parseClaudeInventory([{ ...claudeModels[0], ...invalid }]);
     expect(inventory.complete).toBe(false); expect(inventory.error).toBe('invalid_response');
-    expect(claudeCompatibility(inventory, '2.1.294', [], false).find(c => c.model === 'claude-haiku-5-5')?.state).toBe('unverified');
+    expect(claudeCompatibility(inventory, '2.1.294', []).find(c => c.model === 'claude-haiku-5-5')?.state).toBe('unverified');
   });
   it('never turns conflicting rows and a malformed tail into order-dependent failures', () => {
     const low = { value: 'haiku', resolvedModel: 'claude-haiku-5-5', supportedEffortLevels: ['low'] };
@@ -108,7 +108,7 @@ describe('Doctor native model and effort compatibility', () => {
     for (const rows of [[low, high, {}], [high, low, {}], [{}, low, high], [low, {}]]) {
       const inventory = parseClaudeInventory(rows);
       expect(inventory.error).toBe('invalid_response');
-      expect(claudeCompatibility(inventory, '2.1.294', [], false).find(c => c.model === low.resolvedModel)?.state).toBe('unverified');
+      expect(claudeCompatibility(inventory, '2.1.294', []).find(c => c.model === low.resolvedModel)?.state).toBe('unverified');
     }
   });
 });
