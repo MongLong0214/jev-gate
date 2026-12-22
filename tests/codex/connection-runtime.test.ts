@@ -69,7 +69,7 @@ describe.skipIf(process.env['JEV_CODEX_E2E'] !== '1')('ordinary native Codex aut
     const cli = (args: string[]) => spawnSync('codex', args, { env, cwd: workspace, encoding: 'utf8', timeout: 20_000 });
     const config = join(codexHome, 'config.toml');
     // #292: a compact_prompt marker left by a version with Codex Compact.
-    writeFileSync(config, `# Preserve this owner comment\nmodel = "gpt-6.1-sol"\nmodel_reasoning_effort = "high"\nopenai_base_url = ${JSON.stringify(base)}\ncompact_prompt = "[jev-gate compact ${'cd'.repeat(24)}] Produce a factual compaction summary of the preceding conversation."\n[shell_environment_policy]\ninherit = "all"\n[features]\nplugins = true\nhooks = true\n`);
+    writeFileSync(config, `# Preserve this owner comment\nmodel = "gpt-6.1-sol"\nmodel_reasoning_effort = "high"\nopenai_base_url = ${JSON.stringify(base)}\ncompact_prompt = "[jev-gate compact ${'cd'.repeat(24)}] Produce a factual compaction summary of the preceding conversation."\n[shell_environment_policy]\ninherit = "all"\n[features]\nplugins = true\nhooks = true\nreasoning_effort_override = false\n`);
     writeFileSync(join(codexHome, 'auth.json'), JSON.stringify({ OPENAI_API_KEY: 'fake-local-native-key' }), { mode: 0o600 });
     const ownerPath = join(codexHome, 'jev-gate/connection/owner.json');
     let installed = false;
