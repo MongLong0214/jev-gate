@@ -93,7 +93,7 @@ describe.skipIf(process.env['JEV_CODEX_E2E'] !== '1')('ordinary native Codex aut
       const efforts = requests.slice(at).map(r => (r['reasoning'] as Obj)?.['effort']);
       expect(efforts.includes('high') && !efforts.includes('low'), JSON.stringify({ requests: requests.slice(at), output: connected.output })).toBe(true);
       const rows = readdirSync(trace).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(trace, f), 'utf8')) as Obj);
-      expect(rows.some(r => r['phase'] === 'codex_router_skipped' && r['reason'] === 'pinned')).toBe(true);
+      expect(rows.some(r => r['phase'] === 'codex_router_skipped' && r['reason'] === 'pinned'), JSON.stringify({ rows, output: connected.output })).toBe(true);
       expect(rows.some(r => r['phase'] === 'codex_route_applied')).toBe(false);
       expect(rows.some(r => r['phase'] === 'codex_router_response' && r['reason'] === 'response_model_confirmed' && r['observed_model'] === 'gpt-6.1-sol')).toBe(true);
       expect(rows.some(r => r['phase'] === 'codex_model_request')).toBe(true);
