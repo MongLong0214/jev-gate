@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { HttpReply } from '../../mods/router/hooks/client.ts';
 import { JEV_ENDPOINT, JEV_MODEL } from '../../mods/router/hooks/client.ts';
+import { currentAliases, hostRelease } from '../../mods/router/hooks/candidates.ts';
 import { resolveConfig } from '../../mods/router/hooks/config.ts';
 import type { SymbolicEffort } from '../../mods/router/hooks/models.ts';
 import { offerableEfforts, TIER_LEVELS } from '../../mods/router/hooks/policy.ts';
@@ -864,6 +865,7 @@ describe('spawn model', () => {
     for (const [reason, e, opts, offered] of cases) {
       const router = createRouter(configOf({ ...SPAWN_ONLY, routeSubagentEffort: false }));
       const f = fakeEngine({ ...opts, respond: answering({ ...CLEAR, tier: ['fast', 0.95] }) });
+      if (reason === 'alias_remapped') delete f.engine.modelAliases;
       if (offered) {
         router.agentOffer(OFFER_BUILT_IN('Explore'));
         router.agentOffer(OFFER_BUILT_IN('Explore'));
@@ -941,7 +943,7 @@ describe('spawn model', () => {
   it('stays native when a pin or the allowlist changes while Jev answers', async () => {
     const changes: Array<[string, (f: ReturnType<typeof fakeEngine>) => void]> = [
       ['subagent_model_pinned', (f) => void (f.pins.subagentModel = true)],
-      ['alias_remapped', (f) => void (f.pins.aliasRemap = true)],
+      ['alias_remapped', (f) => { f.pins.aliasRemap = true; delete f.engine.modelAliases; }],
       ['target_not_allowed', (f) => void (f.allowed.models = ['claude-opus-5-5'])],
     ];
     for (const [reason, change] of changes) {
@@ -2996,83 +2998,41 @@ describe('elapsed preparation deadline', () => {
   });
 });
 
-describe('bounded child history question feasibility (#140)', () => {
-  const saturate = (r: ReturnType<typeof createRouter>) => {
-    for (let i = 0; i < 65; i++) r.turnComplete({ turnId: `finished-${i}`, agentId: `native-${i}` });
+describe('a long session keeps routing its subagents (#140)', () => {
+  const finish = (r: ReturnType<typeof createRouter>, n = 300) => {
+    for (let i = 0; i < n; i++) r.turnComplete({ turnId: `finished-${i}`, agentId: `native-${i}` });
   };
-  it('skips saturated effort-only spawn before key or host preparation', async () => {
-    const router = createRouter(configOf({ ...CHILD, routeSubagentModel: false }));
-    const f = fakeEngine();
-    const key = vi.spyOn(f.engine, 'envKey');
-    const pins = vi.spyOn(f.engine, 'pins');
-    saturate(router);
-    const n = spawnNext();
-    await router.agentSpawn(f.engine, spawn(), n.next);
-    expect(n.calls).toEqual([spawn()]);
-    expect(f.sent).toHaveLength(0);
-    expect(key).not.toHaveBeenCalled();
-    expect(pins).not.toHaveBeenCalled();
-  });
-  it('keeps model routing without asking effort after saturation', async () => {
+  it('asks a new spawn about its model and effort however many native loops ended before it', async () => {
     const router = createRouter(configOf(CHILD));
     const f = fakeEngine({ respond: answering({ ...CLEAR, tier: ['standard', 0.95], effort: ['low', 0.95] }) });
     router.agentOffer(OFFER_BUILT_IN('general-purpose'));
-    saturate(router);
-    const n = spawnNext(e => ({ model: e.model ?? 'claude-opus-5-5', agentId: 'new-child' }));
-    await router.agentSpawn(f.engine, spawn({ subagentType: 'general-purpose' }), n.next);
-    expect(f.sent).toHaveLength(1);
-    expect(Object.keys(f.sent[0]!.questions)).toEqual(['capability', 'control', 'action_risk']);
-    expect(n.calls[0]!.model).toBe('claude-sonnet-5-5');
-  });
-  it.each(['key', 'pins'])('rechecks saturation after pending %s preparation', async phase => {
-    const router = createRouter(configOf({ ...CHILD, routeSubagentModel: false }));
-    const f = fakeEngine({ respond: answering({ ...CLEAR, effort: ['low', 0.95] }) });
-    const pending = deferred<void>();
-    if (phase === 'key') f.engine.envKey = async () => { await pending.promise; return FAKE_KEY; };
-    else { const pins = f.engine.pins; f.engine.pins = async () => { await pending.promise; return pins(); }; }
-    const n = spawnNext(); const run = router.agentSpawn(f.engine, spawn(), n.next);
-    await settle(); saturate(router); pending.resolve(); await run;
-    expect(f.sent).toHaveLength(0); expect(n.calls).toEqual([spawn()]);
-  });
-  it('keeps an independently valid model after saturation during HTTP without registering effort', async () => {
-    const router = createRouter(configOf(CHILD));
-    const f = fakeEngine({ respond: req => { saturate(router); return answering({ ...CLEAR, tier: ['standard', 0.95], effort: ['low', 0.95] })(req); } });
-    router.agentOffer(OFFER_BUILT_IN('general-purpose'));
+    finish(router);
     const n = spawnNext(e => ({ model: e.model ?? 'claude-opus-5-5', agentId: 'a1' }));
     await router.agentSpawn(f.engine, spawn({ subagentType: 'general-purpose' }), n.next);
-    expect(f.sent).toHaveLength(1); expect(n.calls[0]!.model).toBe('claude-sonnet-5-5');
-    const stepNext = streamNext<TurnStepEvent>();
-    await drain(router.turnStep(f.engine, childStep({ model: 'claude-haiku-5-5' }), stepNext.next));
-    expect(stepNext.calls[0]!.effort).toBe('xhigh');
-    expect(f.logs.some(l => l['event'] === 'spawn' && l['sent'] === true)).toBe(true);
+    expect(n.calls[0]!.model).toBe('claude-sonnet-5-5');
+    expect(Object.keys(f.sent[0]!.questions).some(q => q.startsWith('effort_'))).toBe(true);
+    const steps = streamNext<TurnStepEvent>();
+    await drain(router.turnStep(f.engine, childStep({ model: 'claude-sonnet-5-5', effort: 'high' }), steps.next));
+    expect(steps.calls[0]!.effort).toBe('low');
   });
-  it('keeps old mappings and resets saturation only for a new session', async () => {
+  it('keeps a spawn answer while other loops end', async () => {
     const router = createRouter(configOf(CHILD));
     const f = fakeEngine({ respond: answering({ ...CLEAR, tier: ['deep', 0.95], effort: ['low', 0.95] }) });
     router.agentOffer(OFFER_BUILT_IN('Explore'));
     await router.agentSpawn(f.engine, spawn(), spawnNext(() => ({ model: 'claude-opus-5-5', agentId: 'a1' })).next);
-    saturate(router);
+    finish(router);
     const n = streamNext<TurnStepEvent>(); await drain(router.turnStep(f.engine, childStep(), n.next));
     expect(n.calls[0]!.effort).toBe('low');
-    router.sessionEnd(); router.agentOffer(OFFER_BUILT_IN('Explore'));
-    await router.agentSpawn(f.engine, spawn(), spawnNext().next);
-    expect(f.sent.at(-1)!.questions).toHaveProperty('effort_0');
-  });
-  it('keeps necessary pin checks but sends no question when the model is pinned', async () => {
-    const router = createRouter(configOf(CHILD)); const f = fakeEngine({ pins: { subagentModel: true } });
-    router.agentOffer(OFFER_BUILT_IN('Explore')); saturate(router);
-    const n = spawnNext(); await router.agentSpawn(f.engine, spawn(), n.next);
-    expect(f.sent).toHaveLength(0); expect(n.calls).toEqual([spawn()]);
   });
 
   it('ignores an extra unasked effort answer in a valid model-only response', async () => {
-    const router = createRouter(configOf(CHILD));
+    const router = createRouter(configOf({ ...CHILD, routeSubagentEffort: false }));
     const f = fakeEngine({ respond: async req => {
       const response = await answering({ ...CLEAR, tier: ['standard', 0.95] })(req);
       const body = JSON.parse(response.text); body.answers.effort = { type: 'score', probabilities: { invalid: 1 } };
       return { ...response, text: JSON.stringify(body) };
     } });
-    router.agentOffer(OFFER_BUILT_IN('general-purpose')); saturate(router);
+    router.agentOffer(OFFER_BUILT_IN('general-purpose'));
     const n = spawnNext(); await router.agentSpawn(f.engine, spawn({ subagentType: 'general-purpose' }), n.next);
     expect(n.calls[0]!.model).toBe('claude-sonnet-5-5');
     expect(f.sent[0]!.questions).not.toHaveProperty('effort');
@@ -3657,6 +3617,27 @@ describe('root baseline across a resume', () => {
   });
 });
 
+
+describe('a Gate worker runs the version its session runs', () => {
+  // Dispatch policy knows neither the host's release nor the session's model, so it names each family's newest version.
+  it.each([
+    ['2.1.354', 'claude-opus-5-6', 'claude-sonnet-5-6', 'claude-sonnet-5-6'],
+    ['2.1.353', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'],
+    ['2.1.354', 'claude-opus-5-5', 'claude-sonnet-5-6', 'claude-sonnet-5-5'],
+    ['2.1.354', 'claude-opus-5-6', 'claude-sonnet-5-5', 'claude-sonnet-5-5'],
+  ])('on %s under %s, a pair naming %s runs on %s', async (hostBase, session, named, expected) => {
+    const resolved = resolveConfig({ enabled: true });
+    if (!resolved.ok) throw Error(resolved.field);
+    const router = createRouter(resolved.config, undefined, true);
+    const f = fakeEngine({ hostBase });
+    f.engine.modelAliases = async () => currentAliases(hostRelease(hostBase), session);
+    f.engine.dispatchPair = async () => ({ model: named, effort_edit: { kind: 'set', value: 'medium' } });
+    const n = spawnNext(e => ({ model: e.model!, agentId: 'a1' }));
+    await router.agentSpawn(f.engine, spawn({ subagentType: 'jev-gate:worker', provider: { plugin: 'jev-gate', tier: 'plugin' }, parentModel: session }), n.next);
+    expect(n.calls.map(c => c.model)).toEqual([expected]);
+    expect(f.logs.some(l => l['event'] === 'spawn_denied')).toBe(false);
+  });
+});
 
 describe('Router producer activity accounting', () => {
   it.each(['failure', 'missing', 'partial', 'invalid', 'complete'] as const)('D2: real provider records keep %s usage honest in doctor and dashboard', async kind => {

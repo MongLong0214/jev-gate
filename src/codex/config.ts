@@ -21,7 +21,8 @@ export const catalogTierModels = (baseline: string, catalog: readonly CodexModel
   const roles = codexCandidates(catalog, true);
   const ranked = (rank: number, fallback: string): string => roles.find(c => c.rank === rank)?.id ?? fallback;
   const deep = roles.some(c => c.id === baseline && c.rank === 2) ? baseline : ranked(2, baseline);
-  const general = catalog.filter(m => roles.some(c => c.id === m.model));
+  // The host's default can be its frontier model (GPT-6.3 Astra, 2026-12-22), which only the opt-in dispatches.
+  const general = catalog.filter(m => roles.some(c => c.id === m.model && c.rank !== 3));
   const standard = general.find(m => m.isDefault)?.model ?? general.find(m => /balanced|everyday|workhorse/i.test(m.description ?? ''))?.model ?? deep;
   return { fast: ranked(0, ranked(1, standard)), standard, deep, frontier: ranked(3, deep) };
 };

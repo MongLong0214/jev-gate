@@ -2,17 +2,17 @@
 export default [
   {
     "host": "claude",
-    "model": "claude-fable-5-2",
+    "model": "claude-sonnet-5-5",
     "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
-    "revision": "6f11cb1d41450937",
+    "revision": "fd614ff95ee6d6e9",
     "bands": [
       {
         "maxPrompt": 1000000,
-        "input": 8,
-        "write5m": 10,
-        "write1h": 16,
-        "read": 0.2,
-        "output": 40
+        "input": 2,
+        "write5m": 2.5,
+        "write1h": 4,
+        "read": 0.1,
+        "output": 10
       }
     ]
   },
@@ -29,22 +29,6 @@ export default [
         "write1h": 8,
         "read": 0.2,
         "output": 20
-      }
-    ]
-  },
-  {
-    "host": "claude",
-    "model": "claude-sonnet-5-5",
-    "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
-    "revision": "fd614ff95ee6d6e9",
-    "bands": [
-      {
-        "maxPrompt": 1000000,
-        "input": 2,
-        "write5m": 2.5,
-        "write1h": 4,
-        "read": 0.1,
-        "output": 10
       }
     ]
   },
@@ -69,6 +53,54 @@ export default [
         "write1h": 1,
         "read": 0.05,
         "output": 2.5
+      }
+    ]
+  },
+  {
+    "host": "claude",
+    "model": "claude-fable-5-2",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+    "revision": "6f11cb1d41450937",
+    "bands": [
+      {
+        "maxPrompt": 1000000,
+        "input": 8,
+        "write5m": 10,
+        "write1h": 16,
+        "read": 0.2,
+        "output": 40
+      }
+    ]
+  },
+  {
+    "host": "claude",
+    "model": "claude-opus-5-6",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+    "revision": "2d4a695aa0e17cf6",
+    "bands": [
+      {
+        "maxPrompt": 1000000,
+        "input": 4,
+        "write5m": 5,
+        "write1h": 8,
+        "read": 0.2,
+        "output": 20
+      }
+    ]
+  },
+  {
+    "host": "claude",
+    "model": "claude-sonnet-5-6",
+    "source": "https://platform.claude.com/docs/en/build-with-claude/prompt-caching",
+    "revision": "fd614ff95ee6d6e9",
+    "bands": [
+      {
+        "maxPrompt": 1000000,
+        "input": 2,
+        "write5m": 2.5,
+        "write1h": 4,
+        "read": 0.1,
+        "output": 10
       }
     ]
   },
@@ -140,8 +172,8 @@ export default [
   },
   {
     "host": "codex",
-    "model": "gpt-6.2-astra",
-    "source": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+    "model": "gpt-6.3-astra",
+    "source": "https://developers.openai.com/api/docs/models/gpt-6.3-astra",
     "revision": "05f40b9446af2cc2",
     "bands": [
       {
@@ -179,6 +211,28 @@ export default [
         "read": 0.2,
         "write": 5,
         "output": 15
+      }
+    ]
+  },
+  {
+    "host": "codex",
+    "model": "gpt-6.2-astra",
+    "source": "https://developers.openai.com/api/docs/models/gpt-6.2-astra",
+    "revision": "05f40b9446af2cc2",
+    "bands": [
+      {
+        "input": 8,
+        "read": 0.4,
+        "write": 10,
+        "output": 40,
+        "maxPrompt": 272000
+      },
+      {
+        "maxPrompt": 922000,
+        "input": 16,
+        "read": 0.8,
+        "write": 20,
+        "output": 60
       }
     ]
   },

@@ -3,7 +3,7 @@ import type { Env } from '../config.js';
 import { missingInventory, type ModelInventory, type ModelCompatibility } from '../doctor-models.js';
 import { OWNED_AGENT_PROFILES } from '../agents.js';
 import { CodexRpc } from './rpc.js';
-import { normalizeCatalog, generalCodexModel, codexTargetAllowed } from './catalog.js';
+import { normalizeCatalog, generalCodexModel, codexTargetAllowed, hostControlledEffort } from './catalog.js';
 import { codexCandidates, type CodexModel } from './router.js';
 import { loadCodexPolicy } from './config.js';
 
@@ -41,7 +41,7 @@ export const codexModelInventory = async (env: Env, cwd: string): Promise<CodexI
 export const codexCompatibility = (inventory: CodexInventory, env: Env): ModelCompatibility[] => {
   const policy = loadCodexPolicy(env, inventory.catalog);
   const candidates = codexCandidates(inventory.catalog, policy.router.allowAstra);
-  const targets = new Map(candidates.map(c => [c.id, c.efforts.filter(e => !['ultra', 'ultracode', 'auto', 'ultrafast'].includes(e))]));
+  const targets = new Map(candidates.map(c => [c.id, c.efforts.filter(e => !hostControlledEffort(e))]));
   for (const model of Object.values(policy.gate.models)) if (model !== 'native-session-model' && !targets.has(model)) targets.set(model, []);
   for (const profile of OWNED_AGENT_PROFILES) { const model = policy.gate.models[profile.tier]; if (profile.effort && model !== 'native-session-model') { const efforts = targets.get(model) ?? []; if (!efforts.includes(profile.effort)) targets.set(model, [...efforts, profile.effort]); } }
   return [...targets].map(([model, efforts]) => {

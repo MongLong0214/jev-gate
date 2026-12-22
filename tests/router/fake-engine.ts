@@ -1,5 +1,6 @@
 import type { HttpReply } from '../../mods/router/hooks/client.ts';
 import { JEV_MODEL } from '../../mods/router/hooks/client.ts';
+import { currentAliases, hostRelease } from '../../mods/router/hooks/candidates.ts';
 import type { SymbolicEffort } from '../../mods/router/hooks/models.ts';
 import type { ModelTier } from '../../mods/router/hooks/policy.ts';
 import { TIER_LEVELS } from '../../mods/router/hooks/policy.ts';
@@ -81,6 +82,8 @@ export const fakeEngine = (o: FakeEngineOptions = {}) => {
     },
     currentEffort: async () => 'high',
     hostBase: async () => ('hostBase' in o ? o.hostBase : '2.1.321'),
+    // As the real engine: the family versions this host runs.
+    modelAliases: async () => { const { haiku, sonnet, opus } = currentAliases(hostRelease('hostBase' in o ? o.hostBase : '2.1.321')); return { haiku, sonnet, opus }; },
     now: () => clock.ms,
     log: (line) => {
       if (!line.startsWith('jev-router ')) throw new Error(`unprefixed log line: ${line}`);

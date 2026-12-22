@@ -3,11 +3,11 @@ import { offerPairs, selectPair, applyEffort, type RouteCandidate } from '../../
 import { routingContext } from '../../mods/router/hooks/context.ts';
 import { normalizeCatalog, isAstra } from '../../src/codex/catalog.js';
 import { codexCandidates } from '../../src/codex/router.js';
-import { claudeCandidates } from '../../mods/router/hooks/candidates.ts';
+import { claudeCandidates, currentAliases } from '../../mods/router/hooks/candidates.ts';
 import { claudeAgentToolModel, factsOf, sameModel, MODEL_FACTS } from '../../src/claude-models.ts';
 import { choice } from './fake-engine.ts';
 import type { PairOffer } from '../../src/router-selection.ts';
-const claudeOffer = (baseline = 'claude-opus-5-5', effort: string | null = 'high', mutable = true) => offerPairs({ baseline: { model: baseline, effort }, candidates: claudeCandidates({ baseline, aliases: {} }), model: true, effort: mutable, upgrade: .8, downgrade: .6 })!;
+const claudeOffer = (baseline = 'claude-opus-5-5', effort: string | null = 'high', mutable = true) => offerPairs({ baseline: { model: baseline, effort }, candidates: claudeCandidates({ baseline, aliases: {}, hostBase: '2.1.321' }), model: true, effort: mutable, upgrade: .8, downgrade: .6 })!;
 const exactAnswers = (o: PairOffer, selected = 'claude-sonnet-5-5', probability = .7, risk = 'ordinary', control = 1) => Object.fromEntries(Object.entries(o.questions).map(([name, q]) => [name, q.type === 'choice' ? { type: 'choice', choice: name === 'model' ? selected : name === 'control' ? 'task_clear' : risk, confidence: name === 'model' ? probability : name === 'control' ? control : 1, probabilities: Object.fromEntries(Object.keys(q.criteria).map(k => [k, name === 'model' ? k === selected ? probability : k === '__keep__' ? 1 - probability : 0 : k === (name === 'control' ? 'task_clear' : risk) ? name === 'control' ? control : 1 : k === 'unclear' && name === 'control' ? 1 - control : 0])) } : { type: 'score', probabilities: Object.fromEntries(q.criteria.map((s, i) => [i, s.startsWith('Strong reasoning') ? 1 : 0])) }]));
 describe('Claude and Codex routing role parity', () => {
   const native = [
@@ -255,7 +255,7 @@ describe('bounded context and truthful discovery', () => {
     expect(isAstra('gpt-6.1-astra')).toBe(true); expect(isAstra('fake-gpt-6-astra-copy')).toBe(false);
     const cs = claudeCandidates({ baseline: 'claude-fable-5-2', aliases: {} });
     expect(cs.map(c => c.id)).toContain('claude-fable-5-2'); expect(cs.map(c => c.id)).not.toContain('claude-fable-5');
-    expect(cs.map(c => c.id)).toContain('claude-opus-5-5');
+    expect(cs.map(c => c.id)).toContain('claude-opus-5-6');
     expect(claudeCandidates({ baseline: 'claude-opus-5-5', aliases: {} }).some(c => c.id.startsWith('claude-fable'))).toBe(false);
   });
 });
@@ -273,5 +273,28 @@ describe('ordered effort probability mass', () => {
   it('does not manufacture an answer for a single effort or an unknown current-model capability',()=>{
     expect(offerPairs({baseline:{model:'fixture-A',effort:'high'},candidates:[{...candidates[0]!,efforts:['high']}],model:true,effort:true,upgrade:.8,downgrade:.6})).toBeNull();
     const cs=claudeCandidates({baseline:'unknown-provider',aliases:{}}); expect(cs).toEqual([]);
+  });
+  it('offers one version of each family: the newest the host runs, in the generation the session runs', () => {
+    const offered = (args: Partial<Parameters<typeof claudeCandidates>[0]> & { baseline: string }) => claudeCandidates({ aliases: {}, ...args }).map(c => c.id).sort();
+    const newest = ['claude-haiku-5-5', 'claude-opus-5-6', 'claude-sonnet-5-6'], before = ['claude-haiku-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5'];
+    expect(offered({ baseline: 'claude-opus-5-6', hostBase: '2.1.354' })).toEqual(newest);
+    expect(offered({ baseline: 'claude-haiku-5-5', hostBase: '2.1.354' })).toEqual(newest);
+    expect(offered({ baseline: 'claude-haiku-5-5', hostBase: '2.1.353' })).toEqual(before);
+    // A session still on 5.5 may belong to a plan or provider without 5.6: nothing newer is sent for it.
+    expect(offered({ baseline: 'claude-opus-5-5', hostBase: '2.1.354' })).toEqual(before);
+    expect(offered({ baseline: 'claude-sonnet-5-5', hostBase: '2.1.354' })).toEqual(before);
+    // The host's own alias mapping, and a tier set to a version by its ID, are the person's choice.
+    expect(offered({ baseline: 'claude-opus-5-6', hostBase: '2.1.354', aliases: { sonnet: 'claude-sonnet-5-5' } })).toEqual(['claude-haiku-5-5', 'claude-opus-5-6', 'claude-sonnet-5-5']);
+    expect(offered({ baseline: 'claude-opus-5-6', hostBase: '2.1.354', preferences: ['claude-sonnet-5-5'] })).toEqual([...newest, 'claude-sonnet-5-5'].sort());
+    expect(claudeCandidates({ baseline: 'global.anthropic.claude-opus-5-6', aliases: {}, hostBase: '2.1.354' }).map(c => c.id)).toContain('global.anthropic.claude-sonnet-5-6');
+    const excluded: Record<string, number> = {};
+    claudeCandidates({ baseline: 'claude-opus-5-6', aliases: {}, hostBase: '2.1.354', excluded });
+    expect(excluded['other_version']).toBe(2);
+  });
+  it('resolves the family aliases by host release and session generation', () => {
+    expect(currentAliases()).toMatchObject({ opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6', haiku: 'claude-haiku-5-5', fable: 'claude-fable-5-2' });
+    expect(currentAliases(353)).toMatchObject({ opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5' });
+    expect(currentAliases(354, 'claude-opus-5-5[1m]')).toMatchObject({ opus: 'claude-opus-5-5', sonnet: 'claude-sonnet-5-5', haiku: 'claude-haiku-5-5', fable: 'claude-fable-5-2' });
+    expect(currentAliases(354, 'claude-haiku-5-5')).toMatchObject({ opus: 'claude-opus-5-6', sonnet: 'claude-sonnet-5-6' });
   });
 });

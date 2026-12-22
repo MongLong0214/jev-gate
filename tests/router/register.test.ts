@@ -26,6 +26,7 @@ interface World {
   files?: Record<string, string>;
   settings?: Record<string, unknown>;
   version?: { version: string; base?: string };
+  model?: string;
 }
 
 const TRACE_DIR = '/trace';
@@ -63,7 +64,7 @@ const fakeHost = (world: World = {}) => {
       },
     },
     settings: { read: async () => ({ effortLevel: 'high', ...world.settings }) },
-    session: { id: async () => 'session', version: async () => version },
+    session: { id: async () => 'session', version: async () => version, model: async () => world.model ?? 'claude-opus-5-5' },
     clock: { sleep: (_ms: number, o?: { signal?: AbortSignal }) => new Promise<void>((_r, reject) => o?.signal?.addEventListener('abort', () => reject(new Error('aborted')))) },
     http: {
       fetch: async (url: string, init: { headers: Record<string, string>; body: string }) => {
@@ -148,9 +149,9 @@ describe('register', () => {
 
   it('registers the root hooks and the spawn hooks their switches ask for', async () => {
     expect([...(await registered({ enabled: true })).keys()].sort()).toEqual(['agent.offer', 'agent.spawn', 'session.compact', 'session.end', 'turn.complete', 'turn.start', 'turn.step']);
-    // A subagent's effort is set on its own loop's steps, so turn.step stays without the root switches.
-    expect([...(await registered({ enabled: true, routeMainEffort: false, routeMainModel: false })).keys()].sort()).toEqual(['agent.offer', 'agent.spawn', 'session.compact', 'session.end', 'turn.complete', 'turn.step']);
-    expect([...(await registered({ enabled: true, routeMainEffort: false, routeMainModel: false, routeSubagentEffort: false })).keys()].sort()).toEqual(['agent.offer', 'agent.spawn', 'session.compact', 'session.end', 'turn.complete', 'turn.step']);
+    // A subagent's effort is set on its own loop's steps, and turn.start carries what each run was asked, so both stay without the root switches.
+    expect([...(await registered({ enabled: true, routeMainEffort: false, routeMainModel: false })).keys()].sort()).toEqual(['agent.offer', 'agent.spawn', 'session.compact', 'session.end', 'turn.complete', 'turn.start', 'turn.step']);
+    expect([...(await registered({ enabled: true, routeMainEffort: false, routeMainModel: false, routeSubagentEffort: false })).keys()].sort()).toEqual(['agent.offer', 'agent.spawn', 'session.compact', 'session.end', 'turn.complete', 'turn.start', 'turn.step']);
     expect([...(await registered({ enabled: true, routeSubagentModel: false })).keys()].sort()).toEqual(['agent.offer', 'agent.spawn', 'session.compact', 'session.end', 'turn.complete', 'turn.start', 'turn.step']);
     expect([...(await registered({ enabled: true, routeSubagentModel: false, routeSubagentEffort: false })).keys()].sort()).toEqual(['session.compact', 'session.end', 'turn.complete', 'turn.start', 'turn.step']);
   });
@@ -264,6 +265,17 @@ describe('register', () => {
     // The baseline serves its own role, so the resolved native Haiku is the fast role's one model.
     expect(host.logs.join('\n')).toContain(`{"role":"fast","option":"mechanical","model":"${expected}"}`);
     expect(host.logs.join('\n')).not.toContain('"confirmation":"mismatch"');
+  });
+  it.each([
+    ['2.1.354', 'claude-opus-5-6', 'claude-sonnet-5-6'],
+    ['2.1.354', 'claude-opus-5-5', 'claude-sonnet-5-5'],
+    ['2.1.353', 'claude-opus-5-5', 'claude-sonnet-5-5'],
+  ])('resolves an alias on host %s under a %s session to %s', async (base, model, expected) => {
+    const host = fakeHost({ env: { TYPESAFE_API_KEY: FAKE_KEY }, version: { version: base, base }, model });
+    const hooks = await registered({ enabled: true, routeMainModel: false, routeMainEffort: false, routeSubagentEffort: false });
+    await hooks.get('agent.spawn')?.(host.$, { ...SPAWN, model: 'sonnet', parentModel: model }, withSignal(async () => ({ model: expected })));
+    expect(host.requests).toHaveLength(1);
+    expect(host.logs.join('\n')).toContain(`"option":"routine","model":"${expected}"`);
   });
   it.each([
     ['2.1.292', {}],

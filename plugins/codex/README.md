@@ -135,7 +135,7 @@ For example, this **opt-in** mapping includes Terra:
 
 ```json
 {
-  "gate": {"models": {"fast":"gpt-6-luna","standard":"gpt-6.1-terra","deep":"gpt-6.2-sol","frontier":"gpt-6.2-astra"}},
+  "gate": {"models": {"fast":"gpt-6-luna","standard":"gpt-6.1-terra","deep":"gpt-6.2-sol","frontier":"gpt-6.3-astra"}},
   "router": {"model":true}
 }
 ```

@@ -32,7 +32,7 @@ import { requestedUpdateEffort } from './effort-update.js';
 import { cacheDiagnostics, requestChange, requestShape, type RequestShape } from './cache-reuse.js';
 import { compactScope, newCompactState, prepareCodexCompact, type CompactReceipt, type CompactState } from './compact.js';
 import { observedDelegationPrices } from '../delegation-prices.js';
-import { normalizeCatalog, codexTargetAllowed, generalCodexModel } from './catalog.js';
+import { normalizeCatalog, codexTargetAllowed, generalCodexModel, hostControlledEffort } from './catalog.js';
 import { applyEffort, type PairPatch } from '../../mods/router/hooks/selection.js';
 import type { RoutingCache } from '../../mods/router/hooks/context.js';
 
@@ -86,6 +86,8 @@ const contextOf = (result: { stdout: string | null }): string => {
   if (!result.stdout) return '';
   return String(obj(obj(JSON.parse(result.stdout))?.['hookSpecificOutput'])?.['additionalContext'] ?? '');
 };
+/** A person's Persistent mode (GPT-6.3 Astra) fixes the model and omits the effort: a routed value would end it, so both stay native. */
+const persistentMode = (session: Session, effort: unknown): boolean => effort === 'persistent' || session.settings['effort'] === 'persistent';
 const deny = (reason: string): Obj => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 const safeGitEnv = (env: Env): Env => Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('GIT_')));
 // Fixed text per closed category: the original exception can carry paths, prompts or host payloads.
@@ -302,7 +304,7 @@ export class CodexPolicy {
       const task = session.task; const previousReply = session.previousReply; const baseline = { ...session.baseline };
       // #282: no request field tells `-m`/`-c model_reasoning_effort` from configuration defaults, so a scripted
       // `codex exec` caller (Codex's own originator header) keeps both. An interactive `--model` stays a baseline.
-      const pinned = originator === 'codex_exec';
+      const pinned = originator === 'codex_exec' || persistentMode(session, effort);
       const pending = (async () => {
         await this.waitCatalog(deadline);
         const epoch = this.catalogEpoch;
@@ -311,7 +313,7 @@ export class CodexPolicy {
         const remaining = deadline - Date.now();
         if (remaining <= 0) { if (session.prompt === prompt) session.routed = prompt; return; }
         // Host control modes are not raw Responses API efforts.
-        const catalog = this.catalog.map(m => { const out = { ...m, supportedReasoningEfforts: m.supportedReasoningEfforts.filter(e => !['ultra', 'ultracode', 'auto', 'ultrafast'].includes(e.reasoningEffort)) };
+        const catalog = this.catalog.map(m => { const out = { ...m, supportedReasoningEfforts: m.supportedReasoningEfforts.filter(e => !hostControlledEffort(e.reasoningEffort)) };
           if (out.defaultReasoningEffort && !out.supportedReasoningEfforts.some(e => e.reasoningEffort === out.defaultReasoningEffort)) delete out.defaultReasoningEffort; return out; });
         const patch = await routeCodex({ ...baseline, task, ...(previousReply ? { previousReply } : {}), modelPinned: pinned, effortPinned: pinned,
           billing, serviceTier: request['service_tier'], cachePolicy,
@@ -380,9 +382,9 @@ export class CodexPolicy {
       steps.set(key, step);
       const context = !request['previous_response_id'] ? rootStepContext(request['input'], session.task!) : null;
       if (compatible && context) {
-        const owned = step, task = session.task!, pinned = originator === 'codex_exec';
+        const owned = step, task = session.task!, pinned = originator === 'codex_exec' || persistentMode(session, effort);
         owned.pending = (async () => {
-          const catalog = this.catalog.map(m => ({ ...m, supportedReasoningEfforts: m.supportedReasoningEfforts.filter(e => !['ultra', 'ultracode', 'auto', 'ultrafast'].includes(e.reasoningEffort)) }));
+          const catalog = this.catalog.map(m => ({ ...m, supportedReasoningEfforts: m.supportedReasoningEfforts.filter(e => !hostControlledEffort(e.reasoningEffort)) }));
           const patch = await routeCodex({ model, effort: nativeEffort, task, session: session.id, prompt,
             modelPinned: pinned, effortPinned: pinned, billing, serviceTier: request['service_tier'], cachePolicy,
             ...(session.previousReply ? { previousReply: session.previousReply } : {}), recentRequests: session.recentRequests ?? [], continuation: { step: owned.index, context },
@@ -436,7 +438,7 @@ export class CodexPolicy {
           owned.pending = (async () => {
             const config = runtimeCodexPolicy({ ...this.env, JEV_CODEX_MODEL: model }, this.catalog);
             owned.config = JSON.stringify(config.router); owned.catalogEpoch = epoch; owned.settingsEpoch = session.settingsEpoch ?? 0;
-            const catalog = this.catalog.map(m => ({ ...m, supportedReasoningEfforts: m.supportedReasoningEfforts.filter(e => !['ultra', 'ultracode', 'auto', 'ultrafast'].includes(e.reasoningEffort)) }));
+            const catalog = this.catalog.map(m => ({ ...m, supportedReasoningEfforts: m.supportedReasoningEfforts.filter(e => !hostControlledEffort(e.reasoningEffort)) }));
             const bound = Buffer.byteLength(JSON.stringify(request));
             const patch = await routeCodex({ model, effort: nativeEffort, task: d.input['prompt'] as string, session: session.id, prompt: session.prompt ?? d.prompt,
               billing, serviceTier: request['service_tier'], cachePolicy,
@@ -463,7 +465,7 @@ export class CodexPolicy {
         step.catalogEpoch === this.catalogEpoch && step.settingsEpoch === (session.settingsEpoch ?? 0) && candidate &&
         (!step.patch.model || codexTargetAllowed(target, current.router.allowAstra) && this.catalog.some(m => m.model === target && generalCodexModel(m)) &&
           providerContextLimit('codex', target) !== null && Buffer.byteLength(JSON.stringify(request)) <= providerContextLimit('codex', target)!) &&
-        (selectedEffort === null ? candidate.omitEffort : !['ultra', 'ultracode', 'auto', 'ultrafast'].includes(selectedEffort) && candidate.efforts.includes(selectedEffort));
+        (selectedEffort === null ? candidate.omitEffort : !hostControlledEffort(selectedEffort) && candidate.efforts.includes(selectedEffort));
       if (!valid) {
         step.patch = {};
         this.trace?.write('codex_router_skipped', { host: 'codex', session_id: session.id, prompt_id: session.prompt, scope: 'child', agent_id: session.id, index: step.index, reason: 'child_pair_changed_before_submission', known_not_sent: false });
@@ -623,7 +625,8 @@ export class CodexPolicy {
       const recentRequests = selectRecentPrompts(session.items.filter(i => i['type'] === 'userMessage').flatMap(i => { const t = textInput(i['content']); return t ? [t] : []; }));
       session.recentRequests = recentRequests;
       const catalogEpoch = this.catalogEpoch;
-      const patch = Date.now() >= deadline ? {} : await routeCodex({ model: session.baseline.model, effort: session.baseline.effort,
+      const persistent = session.baseline.effort === 'persistent';
+      const patch = Date.now() >= deadline ? {} : await routeCodex({ model: session.baseline.model, effort: session.baseline.effort, modelPinned: persistent, effortPinned: persistent,
         task, recentRequests, catalogComplete: this.catalogComplete, catalogExcluded: this.catalogExcluded, ...(typeof previousReply === 'string' ? { previousReply } : {}), session: session.id, prompt, catalog: this.catalog, config: { ...session.policy, router: { ...session.policy.router, timeoutMs: Math.max(1, deadline - Date.now()) } }, env: this.env,
         ...(session.cache ? { cache: { ...session.cache, ageMs: Math.max(0, Date.now() - session.cache.at) } } : {}),
         ...(this.trace ? { trace: this.trace } : {}), signal: controller.signal, ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}) });

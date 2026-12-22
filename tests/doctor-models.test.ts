@@ -31,6 +31,17 @@ describe('Doctor native model and effort compatibility', () => {
     const row = claudeCompatibility(inventory, '2.1.294', [{ model: 'haiku', effort: 'low' }]).find(v => v.model === 'haiku')!;
     expect(row.state).toBe('incompatible'); expect(row.reason).toContain('resolves to claude-haiku-4-5'); expect(row.unsupportedEfforts).toEqual(['low']);
   });
+  it('checks the versions this host runs, and accepts an alias an account keeps on the earlier served one', () => {
+    const none = { models: [], complete: false, error: 'unavailable' as const };
+    const models = (host: string) => claudeCompatibility(none, host, []).map(r => r.model);
+    expect(models('2.1.353')).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5', 'claude-fable-5-2']);
+    expect(models('2.1.354')).toEqual(['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6', 'claude-fable-5-2']);
+    const efforts = ['low', 'medium', 'high', 'xhigh', 'max'];
+    for (const id of ['claude-opus-5-6', 'claude-opus-5-5']) {
+      const inventory = parseClaudeInventory([{ value: 'opus', resolvedModel: id, supportedEffortLevels: efforts }]);
+      expect(claudeCompatibility(inventory, '2.1.354', [{ model: 'opus', effort: 'high' }]).find(r => r.model === 'opus')).toMatchObject({ resolved: id, state: 'compatible' });
+    }
+  });
   it('checks every offered effort and keeps missing capability fields unknown', () => {
     const inventory = parseClaudeInventory(claudeModels);
     const row = claudeCompatibility(inventory, '2.1.294', [{ model: 'claude-haiku-5-5', effort: 'max' }]).find(v => v.model === 'claude-haiku-5-5')!;

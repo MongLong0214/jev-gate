@@ -253,6 +253,9 @@ describe('Codex ordered routing and recorded application', () => {
     ];
     expect(codexCandidates(earlier, false, 'gpt-6.1-sol').map(c => [c.id, c.rank])).toEqual([['gpt-6.1-terra', 1], ['gpt-6.1-sol', 2], ['gpt-6-luna', 0]]);
     expect(codexCandidates(earlier, false, 'gpt-6-sol').map(c => [c.id, c.rank])).toEqual([['gpt-6.1-terra', 1], ['gpt-6-sol', 2], ['gpt-6-luna', 0]]);
+    // Codex 0.177 lists GPT-6.3 Astra as its default; a worker tier never takes the opt-in frontier model from that mark.
+    const astraDefault = [{ ...catalog[0]!, model: 'gpt-6.3-astra', description: 'Our most capable and intuitive model.', isDefault: true }, { ...catalog[0]!, model: 'gpt-6.2-sol', description: 'Fast, go-to model for coding and everyday work.', isDefault: false }];
+    for (const baseline of ['gpt-6.2-sol', 'gpt-6.3-astra']) expect(catalogTierModels(baseline, astraDefault)).toEqual({ fast: 'gpt-6.2-sol', standard: 'gpt-6.2-sol', deep: 'gpt-6.2-sol', frontier: 'gpt-6.3-astra' });
     expect(catalogTierModels('gpt-6.1-sol', earlier)).toEqual({ fast: 'gpt-6-luna', standard: 'gpt-6.1-sol', deep: 'gpt-6.1-sol', frontier: 'gpt-6.1-sol' });
     // A model described as previous generation is a baseline only, never a target, so nothing moves to it.
     expect(codexSuccessor('gpt-6-sol', earlier)).toBeNull();

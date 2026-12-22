@@ -15,10 +15,11 @@ export const SOURCES = {
   sol: 'https://developers.openai.com/api/docs/models/gpt-6.2-sol.md',
   terra: 'https://developers.openai.com/api/docs/models/gpt-6.1-terra.md',
   luna: 'https://developers.openai.com/api/docs/models/gpt-6-luna.md',
-  astra: 'https://developers.openai.com/api/docs/models/gpt-6.2-astra.md',
+  astra: 'https://developers.openai.com/api/docs/models/gpt-6.3-astra.md',
   // Still listed and priced by the publisher. A root can stay on them, so their usage keeps a price and a context limit.
   solPrevious: 'https://developers.openai.com/api/docs/models/gpt-6.1-sol.md',
-  astraPrevious: 'https://developers.openai.com/api/docs/models/gpt-6-astra.md',
+  astraPrevious: 'https://developers.openai.com/api/docs/models/gpt-6.2-astra.md',
+  astraEarlier: 'https://developers.openai.com/api/docs/models/gpt-6-astra.md',
   codexCredits: 'https://learn.chatgpt.com/docs/pricing.md',
 };
 const FAMILIES = ['fable', 'opus', 'sonnet', 'haiku'];
@@ -101,19 +102,21 @@ export function hostRelease(changelog, model) {
 }
 
 export function synchronizeClaude(existing, official, changelog) {
-  requireFact(FAMILIES.every(f => existing.filter(m => m.family === f && !m.legacy).length === 1), 'Ambiguous installed Claude current families');
   const result = existing.map(m => ({ ...m }));
+  // The newest version is the automatic one. The version before it stays served; anything older is retired.
+  const served = family => result.filter(m => m.family === family && !m.legacy).sort((a, b) => b.minimumHostRelease - a.minimumHostRelease);
+  requireFact(FAMILIES.every(f => [1, 2].includes(served(f).length)), 'Ambiguous installed Claude current families');
   for (const facts of official) {
     const index = result.findIndex(m => m.ids.includes(facts.ids[0]));
     if (index >= 0) {
-      requireFact(!result[index].legacy, `Official table points back to a retired Claude model: ${facts.ids[0]}`);
+      requireFact(result[index] === served(facts.family)[0], `Official table points back to a retired Claude model: ${facts.ids[0]}`);
       result[index] = { ...result[index], ...facts, suffixes: result[index].suffixes, minimumHostRelease: result[index].minimumHostRelease ?? hostRelease(changelog, facts.ids[0]) };
     } else {
-      const previous = result.find(m => m.family === facts.family && !m.legacy);
+      const [previous, ...older] = served(facts.family);
       const version = id => id.split('-').slice(2).map(Number);
       const old = version(previous.ids[0]), next = version(facts.ids[0]);
       requireFact(next.some((v, i) => v > (old[i] ?? 0) && next.slice(0, i).every((n, j) => n === old[j])), 'Claude version regression or unknown lineage');
-      previous.legacy = true;
+      for (const m of older) m.legacy = true;
       result.push({ ...facts, minimumHostRelease: hostRelease(changelog, facts.ids[0]) });
     }
   }
@@ -137,7 +140,7 @@ export function parseCodex(value) {
   });
 }
 
-export function verifyCodex(catalog, { normalizeCatalog, generalCodexModel, codexCandidates, catalogTierModels }) {
+export function verifyCodex(catalog, { normalizeCatalog, generalCodexModel, codexCandidates, catalogTierModels, hostControlledEffort }) {
   const normalized = normalizeCatalog(catalog, true);
   requireFact(normalized.models.length === catalog.length && Object.keys(normalized.excluded).length === 0, 'Production rejects official Codex catalog');
   const eligible = catalog.filter(generalCodexModel);
@@ -145,7 +148,9 @@ export function verifyCodex(catalog, { normalizeCatalog, generalCodexModel, code
   const candidates = codexCandidates(catalog, true);
   requireFact(candidates.length === eligible.length && eligible.every(m => {
     const candidate = candidates.find(c => c.id === m.model);
-    return candidate && JSON.stringify([...candidate.efforts].sort()) === JSON.stringify(m.supportedReasoningEfforts.map(e => e.reasoningEffort).sort()) && candidate.rank !== undefined;
+    // A host mode is never sent as an effort, so production may list it (ultra) or not (persistent). Any other level must match.
+    const efforts = values => JSON.stringify(values.filter(e => !hostControlledEffort(e)).sort());
+    return candidate && efforts(candidate.efforts) === efforts(m.supportedReasoningEfforts.map(e => e.reasoningEffort)) && candidate.rank !== undefined;
   }), 'Codex model role or effort support changed; production policy needs an update');
   // The catalog no longer names its workhorse (6.2: "Fast, go-to"). Production's role table does, and exactly one current model holds it.
   const workhorses = candidates.filter(c => c.rank === 2);
@@ -204,7 +209,7 @@ export function priceMetadata(raw, official) {
     }).sort((a, b) => a.maxPrompt - b.maxPrompt);
     add('claude', model.ids[0], SOURCES.caching.replace(/\.md$/, ''), bands);
   }
-  for (const key of ['sol', 'terra', 'luna', 'astra', 'solPrevious', 'astraPrevious']) {
+  for (const key of ['sol', 'terra', 'luna', 'astra', 'solPrevious', 'astraPrevious', 'astraEarlier']) {
     const text = raw[key];
     const model = /Model ID: `([^`]+)`/.exec(text)?.[1];
     const value = name => Number(new RegExp('^\\| ' + name + ' \\| \\$(\\d+(?:\\.\\d+)?) \\| 1M tokens \\|$', 'm').exec(text)?.[1]);
@@ -215,10 +220,17 @@ export function priceMetadata(raw, official) {
     // The same surcharge in both publisher wordings, each a whole line: "prompts with more than … are priced at 2x …" and, from the 6.2 pages, "For requests with more than …, … rates double …".
     const rule = /^(?:- )?(?:(?:API )?prompts with more than (\d+)K input tokens are priced at 2x input and cache rates and 1\.5x output|For requests with more than (\d+)K input tokens, input and cache rates double and output costs 1\.5 times the short-context rate) for the full request\.$/i;
     // A line that prices prompts or names a quantity of input tokens states a surcharge. It must be that rule and nothing more: a recognized start covers neither the rest of its line nor another line.
-    const surcharges = text.split('\n').filter(line => /\bprompts\b.*\bpriced\b|\b\d[\d,.]*[KM]? input tokens\b/i.test(line)).map(line => rule.exec(line.trim()));
+    // The 6.3 page states the long-context rates themselves, with a second, 12-hour cache-write rate that Codex requests do not use.
+    const stated = /^(?:- )?Above (\d+),000 input tokens, long-context rates apply to the entire request\. Standard input costs \$(\d+(?:\.\d+)?), cached input costs \$(\d+(?:\.\d+)?), and output costs \$(\d+(?:\.\d+)?) per million tokens\. Cache writes cost \$(\d+(?:\.\d+)?) for 30 minutes or \$\d+(?:\.\d+)? for 12 hours per million tokens\.$/;
+    const surcharges = text.split('\n').filter(line => /\bprompts\b.*\bpriced\b|\b\d[\d,.]*[KM]? input tokens\b/i.test(line)).map(line => {
+      const rates = stated.exec(line.trim());
+      if (rates) return { from: Number(rates[1]) * 1000, input: Number(rates[2]), read: Number(rates[3]), write: Number(rates[5]), output: Number(rates[4]) };
+      const long = rule.exec(line.trim());
+      return long && { from: Number(long[1] ?? long[2]) * 1000, input: base.input * 2, read: base.read * 2, write: base.write * 2, output: base.output * 1.5 };
+    });
     requireFact(surcharges.length <= 1 && surcharges.every(Boolean), `Unknown long-context price contract: ${key}`);
-    const long = surcharges[0];
-    const bands = long ? [{ ...base, maxPrompt: Number(long[1] ?? long[2]) * 1000 }, { maxPrompt: limit, input: base.input * 2, read: base.read * 2, write: base.write * 2, output: base.output * 1.5 }] : [{ ...base, maxPrompt: limit }];
+    const { from, ...long } = surcharges[0] ?? {};
+    const bands = from ? [{ ...base, maxPrompt: from }, { maxPrompt: limit, ...long }] : [{ ...base, maxPrompt: limit }];
     add('codex', model, SOURCES[key].replace(/\.md$/, ''), bands);
   }
   return result;
@@ -241,13 +253,13 @@ export async function run(mode, root = resolve(import.meta.dirname, '..')) {
   const raw = Object.fromEntries(entries);
   const official = parseClaude(raw.overview, raw.effort);
   // Run the production selectors against upstream metadata, without maintaining a second Codex model registry.
-  const compiled = await build({ stdin: { contents: 'export { MODEL_FACTS } from "./src/claude-models.ts"; export { normalizeCatalog, generalCodexModel } from "./src/codex/catalog.ts"; export { codexCandidates } from "./src/codex/router.ts"; export { catalogTierModels } from "./src/codex/config.ts"; export { CODEX_CREDIT_RATES } from "./src/codex/route-cost.ts";', resolveDir: root, loader: 'js' },
+  const compiled = await build({ stdin: { contents: 'export { MODEL_FACTS } from "./src/claude-models.ts"; export { normalizeCatalog, generalCodexModel, hostControlledEffort } from "./src/codex/catalog.ts"; export { codexCandidates } from "./src/codex/router.ts"; export { catalogTierModels } from "./src/codex/config.ts"; export { CODEX_CREDIT_RATES } from "./src/codex/route-cost.ts";', resolveDir: root, loader: 'js' },
     bundle: true, write: false, platform: 'node', format: 'esm', target: 'node22', logLevel: 'silent' });
   const facts = await import('data:text/javascript;base64,' + Buffer.from(compiled.outputFiles[0].contents).toString('base64'));
   const codex = verifyCodex(parseCodex(JSON.parse(raw.codex)), facts);
   verifyCodexCredits(raw.codexCredits, facts.CODEX_CREDIT_RATES);
   const next = synchronizeClaude(facts.MODEL_FACTS, official, raw.releases);
-  const prices = priceMetadata(raw, official);
+  const prices = priceMetadata(raw, next.filter(m => !m.legacy));
   for (const model of new Set(Object.values(codex))) requireFact(prices.some(p => p.host === 'codex' && p.model === model), `Current Codex model has no verified price source: ${model}`);
   const pricesPath = resolve(root, 'src/provider-prices-data.ts');
   const priceContent = '// Generated from official provider metadata by scripts/model-sync.mjs.\nexport default ' + JSON.stringify(prices, null, 2) + ';\n';

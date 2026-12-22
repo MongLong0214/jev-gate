@@ -4,7 +4,7 @@ import { claudeCandidates } from '../../mods/router/hooks/candidates.ts';
 import { DISPATCH_FLOORS, prepareDispatchAllocation } from '../../src/dispatch-allocation.ts';
 import { codexCandidates } from '../../src/codex/router.ts';
 
-const HAIKU = 'claude-haiku-5-5', SONNET = 'claude-sonnet-5-5', OPUS = 'claude-opus-5-5', FABLE = 'claude-fable-5-2';
+const HAIKU = 'claude-haiku-5-5', SONNET = 'claude-sonnet-5-6', OPUS = 'claude-opus-5-6', FABLE = 'claude-fable-5-2';
 const offer = (baseline = OPUS, effort: string | null = 'high', over: Partial<Parameters<typeof offerRoute>[0]> & { available?: string[] } = {}) => {
   const { available, ...rest } = over;
   return offerRoute({ baseline: { model: baseline, effort }, candidates: claudeCandidates({ baseline, aliases: {}, ...(available ? { available } : {}) }), model: true, effort: true, upgrade: .8, downgrade: .6, ...rest })!;
@@ -58,9 +58,9 @@ describe('capability offer', () => {
     expect(codex.questions['capability']!.criteria).not.toHaveProperty('open_ended');
   });
   it('never moves a model below Fable up to it, targets Fable 5.2 from Fable, and never the superseded Fable 5.1, which keeps its own root', () => {
-    expect(claudeCandidates({ baseline: OPUS, aliases: {} }).map(c => c.id)).toEqual([OPUS, 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+    expect(claudeCandidates({ baseline: OPUS, aliases: {} }).map(c => c.id).sort()).toEqual([OPUS, SONNET, 'claude-haiku-5-5'].sort());
     expect(claudeCandidates({ baseline: 'claude-haiku-5-5', aliases: {} }).map(c => c.id)).not.toContain(FABLE);
-    expect(claudeCandidates({ baseline: FABLE, aliases: {} }).map(c => c.id).sort()).toEqual([OPUS, 'claude-sonnet-5-5', 'claude-haiku-5-5', FABLE].sort());
+    expect(claudeCandidates({ baseline: FABLE, aliases: {} }).map(c => c.id).sort()).toEqual([OPUS, SONNET, 'claude-haiku-5-5', FABLE].sort());
     // A Fable 5.1 root is the person's own choice: it serves its role, and only other roles are targets.
     const kept = offer('claude-fable-5-1', 'high');
     expect(kept.roles!.at(-1)).toEqual({ option: 'open_ended', rank: 3, model: 'claude-fable-5-1' });
@@ -172,7 +172,7 @@ describe('capability selection', () => {
       return { ...answers(o, { routine: 1 }, 0), control: { type: 'choice', choice: Object.entries(p).sort((a, b) => b[1] - a[1])[0]![0], confidence: 1, probabilities } };
     };
     const weak = selectPair(o, withControl({ task_clear: .34, model_lock: .62, needs_context: .04 }));
-    expect(weak.patch.model).toBe('claude-sonnet-5-5'); expect(weak.diagnostics.weak_lock).toBe('model_lock');
+    expect(weak.patch.model).toBe(SONNET); expect(weak.diagnostics.weak_lock).toBe('model_lock');
     const held = selectPair(o, withControl({ task_clear: .03, model_lock: .97 }));
     expect(held.patch.model).toBeUndefined(); expect(held.reasons.model).toBe('control_lock'); expect(held.diagnostics.weak_lock).toBeUndefined();
     expect(selectPair(o, withControl({ task_clear: .25, explicit_lock: .75 })).diagnostics.weak_lock).toBe('explicit_lock');

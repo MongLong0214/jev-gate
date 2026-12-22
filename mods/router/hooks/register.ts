@@ -8,7 +8,8 @@ import { installedKeyPath, parseInstalledKey } from './key.js';
 import { createRecorder, createRecordingState, type RecordingState } from './recording.js';
 import { ROUTER_OBSERVATION_PROCESS_MS, type RouterObservation } from '../../../src/router-observation.js';
 import { childStepContext } from '../../../src/router-child-context.js';
-import { currentClaudeModel, factsOf, frontmatterEdits, frontmatterModel, frontmatterName, hostFlag } from './models.js';
+import { currentAliases, hostRelease } from './candidates.js';
+import { factsOf, frontmatterEdits, frontmatterModel, frontmatterName, hostFlag } from './models.js';
 
 const set = (v: string | undefined): boolean => v !== undefined && v.trim() !== '';
 /**
@@ -195,18 +196,19 @@ const engineOf = ($: EngineInterface, log: RouterEngine['log']): RouterEngine =>
   },
   saveEffortCache: (model, hit) => $.store.set(`${EFFORT_KEY}${model}`, hit),
   modelAliases: async () => {
-    const [opus, sonnet, haiku, fable, bedrock, vertex, foundry, mantle, version] = await Promise.all([
+    const [opus, sonnet, haiku, fable, bedrock, vertex, foundry, mantle, version, session] = await Promise.all([
       $.env.get('ANTHROPIC_DEFAULT_OPUS_MODEL'), $.env.get('ANTHROPIC_DEFAULT_SONNET_MODEL'), $.env.get('ANTHROPIC_DEFAULT_HAIKU_MODEL'),
       $.env.get('ANTHROPIC_DEFAULT_FABLE_MODEL'), $.env.get('CLAUDE_CODE_USE_BEDROCK'), $.env.get('CLAUDE_CODE_USE_VERTEX'),
-      $.env.get('CLAUDE_CODE_USE_FOUNDRY'), $.env.get('CLAUDE_CODE_USE_MANTLE'), $.session.version(),
+      $.env.get('CLAUDE_CODE_USE_FOUNDRY'), $.env.get('CLAUDE_CODE_USE_MANTLE'), $.session.version(), (async () => $.session.model())().catch(() => undefined),
     ]);
     // Provider-specific deployments without an explicit verified mapping remain unresolved.
     const api = !set(bedrock) && !set(vertex) && !set(foundry) && !set(mantle);
-    const release = /^2\.1\.(\d+)$/.exec(version.base ?? '');
-    const supports = (family: 'sonnet' | 'haiku'): boolean => release !== null && Number(release[1]) >= (factsOf(currentClaudeModel(family))?.minimumHostRelease ?? Infinity);
-    return { ...(opus || api ? { opus: opus || currentClaudeModel('opus') } : {}),
-      ...(sonnet || api ? { sonnet: sonnet || (supports('sonnet') ? currentClaudeModel('sonnet') : 'claude-sonnet-5') } : {}),
-      ...(haiku || api ? { haiku: haiku || (supports('haiku') ? currentClaudeModel('haiku') : 'claude-haiku-4-5') } : {}), ...(fable || api ? { fable: fable || currentClaudeModel('fable') } : {}) };
+    const release = hostRelease(version.base);
+    const current = currentAliases(release, session);
+    const supports = (family: 'sonnet' | 'haiku'): boolean => release !== undefined && release >= (factsOf(current[family])?.minimumHostRelease ?? Infinity);
+    return { ...(opus || api ? { opus: opus || current.opus } : {}),
+      ...(sonnet || api ? { sonnet: sonnet || (supports('sonnet') ? current.sonnet : 'claude-sonnet-5') } : {}),
+      ...(haiku || api ? { haiku: haiku || (supports('haiku') ? current.haiku : 'claude-haiku-4-5') } : {}), ...(fable || api ? { fable: fable || current.fable } : {}) };
   },
   dispatchPair: async (tool, model, agent, eligible = true, token = '') => {
     // CLAUDE_PLUGIN_ROOT is injected into command hooks, not native Function Hooks. The host owns this path.
@@ -266,7 +268,8 @@ export const registerRouter = (on: On, config: RouterConfig, ownedDispatch = fal
   if (observer) observer.contextChanged = router.contextChanged;
   if (!ownedDispatch && !anyRouting(config)) return;
 
-  if (router.rootEnabled) {
+  // A subagent's run starts here too, with the message it was sent.
+  if (router.stepEnabled) {
     on('turn.start', ($, e, next) => {
       quietly(() => router.turnStart(e));
       return next(e);

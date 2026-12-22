@@ -669,6 +669,14 @@ describe('original Codex root execution boundaries', () => {
     if (!routed) expect(rows).toContainEqual(expect.objectContaining({phase:'codex_router_skipped',session_id:'root',reason:'pinned',known_not_sent:true}));
     f.rpc.close();
   });
+  it.each(['request','settings'] as const)('a root in the person\'s Persistent mode, named by its %s, keeps its own model and effort',async source=>{
+    const f = await fixture(true,'fixture-B','max');
+    if (source === 'settings') f.policy.sessions.get('root')!.settings['effort'] = 'persistent';
+    const request = source === 'request' ? {...f.request,reasoning:{...f.request.reasoning,effort:'persistent'}} : f.request;
+    for (let i=0;i<2;i++) expect((await f.policy.externalRequest('root',request,new AbortController().signal,'codex-tui')).request).toEqual(request);
+    expect(f.fetchImpl).not.toHaveBeenCalled();
+    f.rpc.close();
+  });
   it.each(['gpt-6-sol','fixture-A'])('a codex exec root pinned to %s keeps it on every request, superseded or the configured model',async model=>{
     // gpt-6.1-sol supersedes gpt-6-sol; fixture-A is the session's configured model. Jev would move either to fixture-B/max.
     const f = await fixture(true,'fixture-B','max');

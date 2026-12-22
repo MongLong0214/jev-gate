@@ -13,7 +13,7 @@ const capability = (p: Record<string, number>) => {
 const sure = { control: { type: 'choice', choice: 'task_clear', confidence: 1, probabilities: { task_clear: 1, model_lock: 0, effort_lock: 0, explicit_lock: 0, needs_context: 0, unclear: 0 } },
   action_risk: { type: 'choice', choice: 'ordinary', confidence: 1, probabilities: { ordinary: 1, consequential: 0, unclear: 0 } },
   effort_0: { type: 'score', probabilities: { 0: 1, 1: 0, 2: 0 } }, effort_1: { type: 'score', probabilities: { 0: 0, 1: 1, 2: 0 } } };
-const route = (rank: number, effort = 'xhigh'): Route => ({ model: ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-opus-5-5'][rank]!, rank, effort, reasons: { model: 'selected', effort: 'selected' } });
+const route = (rank: number, effort = 'xhigh'): Route => ({ model: ['claude-haiku-5-5', 'claude-sonnet-5-6', 'claude-opus-5-6'][rank]!, rank, effort, reasons: { model: 'selected', effort: 'selected' } });
 const rec = (id: string, label: string, rank: number, pair_of?: string): ItemRecord => ({ id, split: 'test', label, effort_range: ['high', 'max'], ...(pair_of ? { pair_of } : {}),
   arms: { cheapest_first: { ok: true, duration_ms: 100, top: label, ordered: route(rank), accept: route(rank) }, capable_first: { ok: true, duration_ms: 200, top: label, ordered: route(rank), accept: route(rank) }, pair: { ok: true, duration_ms: 300, ordered: route(rank) } } });
 
@@ -27,7 +27,7 @@ describe('bench router', () => {
     expect(acceptPick(offer, { capability: capability({ unclear: 0.7, mechanical: 0.3 }) })).toBeNull();
   });
   it('routes the accept-bar pick through the production guards', () => {
-    expect(acceptDecision(offer, { ...sure, capability: capability({ mechanical: 0.8, routine: 0.15, complex: 0.05 }) }).patch.model).toBe('claude-sonnet-5-5');
+    expect(acceptDecision(offer, { ...sure, capability: capability({ mechanical: 0.8, routine: 0.15, complex: 0.05 }) }).patch.model).toBe('claude-sonnet-5-6');
     expect(acceptDecision(offer, { ...sure, action_risk: { ...sure.action_risk, choice: 'consequential', probabilities: { ordinary: 0, consequential: 1, unclear: 0 } }, capability: capability({ mechanical: 0.9, routine: 0.1 }) }).reasons.model).toBe('risk_blocks_downgrade');
   });
   it('reorders the options without changing their criteria, unclear last', () => {

@@ -195,6 +195,85 @@ describe('native worker inference routing', () => {
 });
 
 
+describe('later runs of a subagent', () => {
+  const CONTRACT = 'Find the cause of the failing test and repair it; preserve the public API.';
+  /** The host's own order for a message sent to a subagent: the ended run, the new run's text, its first step. */
+  const run = async (s: Setup, turnId: string, text: string | null, over: Partial<TurnStepEvent> = {}) => {
+    if (text !== null) s.router.turnStart({ agentId: 'child', turnId, text });
+    return await later(s, 0, { turnId, effort: 'xhigh', ...over });
+  };
+  const end = (s: Setup, turnId: string) => s.router.turnComplete({ agentId: 'child', turnId, reason: 'answer' }, s.f.engine);
+
+  it('assesses each new run on its own message, with the contract it continues, and carries that effort', async () => {
+    const s = await setup();
+    end(s, 'child-turn');
+    expect(await run(s, 't2', 'Now rename the helper in the same file.')).toEqual([step(0, { turnId: 't2', effort: 'low' })]);
+    expect(await later(s, 1, { turnId: 't2', effort: 'xhigh' })).toEqual([step(1, { turnId: 't2', effort: 'low' })]);
+    expect(s.f.sent).toHaveLength(2);
+    expect(s.f.sent[1]!.state).toMatchObject({ task: { text: 'Now rename the helper in the same file.', source: 'message_to_subagent', original_contract: CONTRACT, original_contract_truncated: false }, execution: { scope: 'child' } });
+    expect(s.f.sent[1]!.questions).not.toHaveProperty('capability');
+    expect(s.f.logs).toContainEqual(expect.objectContaining({ event: 'child_route', turn: 't2', index: 0, later_run: true, sent: true, patch: expect.objectContaining({ effort: 'low' }) }));
+    end(s, 't2');
+    expect(await run(s, 't3', 'And the docs.')).toEqual([step(0, { turnId: 't3', effort: 'low' })]);
+    expect(s.f.sent[2]!.state).toMatchObject({ task: { text: 'And the docs.', original_contract: CONTRACT } });
+    // The message is task text: it is sent for assessment and never recorded.
+    expect(JSON.stringify(s.f.logs)).not.toMatch(/rename the helper|And the docs/);
+  });
+  it('leaves a run whose text the host did not give native', async () => {
+    const s = await setup();
+    end(s, 'child-turn');
+    expect(await run(s, 't2', null)).toEqual([step(0, { turnId: 't2', effort: 'xhigh' })]);
+    expect(s.f.logs).toContainEqual(expect.objectContaining({ event: 'child_route', turn: 't2', skipped: 'native_child', sent: false }));
+    expect(s.f.sent).toHaveLength(1);
+  });
+  it('assesses a run after one that stopped on a failed request', async () => {
+    const s = await setup();
+    const next = Object.assign(async function* (_e: TurnStepEvent) { yield 'chunk'; throw Error('provider failed'); }, { signal: new AbortController().signal });
+    await expect(drain(s.router.turnStep(s.f.engine, step(1), next))).rejects.toThrow('provider failed');
+    end(s, 'child-turn');
+    expect(await run(s, 't2', 'Continue with the second file.')).toEqual([step(0, { turnId: 't2', effort: 'low' })]);
+  });
+  it('reads a background completion notice as the last request, never as one', async () => {
+    const s = await setup();
+    end(s, 'child-turn');
+    await run(s, 't2', 'Update the changelog.');
+    end(s, 't2');
+    await run(s, 't3', '<task-notification><task-id>b1</task-id><status>completed</status></task-notification>');
+    expect(s.f.sent[2]!.state).toMatchObject({ task: { text: 'Update the changelog.', source: 'message_to_subagent' } });
+    expect(JSON.stringify(s.f.sent)).not.toContain('task-notification');
+  });
+  it('sends no message that carries a credential, and no contract that does', async () => {
+    const secret = `sk-${'c'.repeat(24)}testonlynotakey`;
+    const s = await setup();
+    end(s, 'child-turn');
+    expect(await run(s, 't2', `Use ${secret} for the call.`)).toEqual([step(0, { turnId: 't2', effort: 'xhigh' })]);
+    expect(s.f.sent).toHaveLength(1);
+    const c = await setup({}, undefined, `Call the API with ${secret}.`);
+    c.f.engine.cacheCapability = async () => ({ host: '2.1.321', connection: 'api-key', excluded: false, hipaa: false });
+    end(c, 'child-turn');
+    expect(await run(c, 't2', 'Now list the results.')).toEqual([step(0, { turnId: 't2', effort: 'low' })]);
+    expect((c.f.sent.at(-1)!.state as { task: object }).task).not.toHaveProperty('original_contract');
+    expect(JSON.stringify([s.f.sent, s.f.logs, c.f.sent, c.f.logs])).not.toContain(secret);
+  });
+  it('holds a new run at the effort its cache was written with unless an effort change keeps that cache', async () => {
+    // The first run stays at its own high; a message then starts a run at xhigh that Jev reads as light.
+    for (const [excluded, effort] of [[true, 'high'], [false, 'low']] as const) {
+      let phase = 0;
+      const s = await setup({}, req => reply(req, OPUS, ++phase === 1 ? 'high' : 'low'));
+      s.f.engine.cacheCapability = async () => ({ host: '2.1.321', connection: 'api-key', excluded, hipaa: false });
+      end(s, 'child-turn');
+      expect(await run(s, 't2', 'Rename one local variable.'), String(excluded)).toEqual([step(0, { turnId: 't2', effort })]);
+    }
+  });
+  it('honours an effort pin set between runs', async () => {
+    const s = await setup();
+    end(s, 'child-turn');
+    s.f.pins.mainEffort = true;
+    expect(await run(s, 't2', 'Rename one local variable.')).toEqual([step(0, { turnId: 't2', effort: 'xhigh' })]);
+    expect(s.f.sent).toHaveLength(1);
+  });
+});
+
 it('D4: real Claude child step records reach activity', async () => {
   const { router, f, first } = await setup(undefined, undefined, undefined, { first: false });
   const records: Array<Record<string, unknown>> = [];
