@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import type { Env } from './config.js';
-import { MODEL_FACTS, factsOf, sameIdentity, splitModelId, type SymbolicEffort } from './claude-models.js';
+import { hostRelease } from './claude-candidates.js';
+import { currentClaudeModel, factsOf, sameIdentity, splitModelId, type Family, type SymbolicEffort } from './claude-models.js';
 import type { DoctorCheck } from './doctor.js';
 
 export interface HostModel { id: string; alias?: string; efforts: string[] | null }
@@ -50,13 +51,15 @@ export const claudeModelInventory = (env: Env, cwd: string): Promise<ModelInvent
 export interface ModelCompatibility { model: string; resolved: string | null; requestedEfforts: string[]; hostEfforts: string[] | null; unsupportedEfforts: string[]; state: 'compatible' | 'incompatible' | 'unverified' | 'excluded'; reason: string }
 export const claudeCompatibility = (inventory: ModelInventory, version: string | null, configured: readonly { model: string; effort?: SymbolicEffort | null }[]): ModelCompatibility[] => {
   const requested = new Map<string, Set<string>>();
-  for (const f of MODEL_FACTS.filter(f => !f.legacy)) requested.set(f.ids[0]!, new Set(f.unconditionalEffort));
+  // Routing sends the version of each family this host runs, so a newer one it does not run yet is no fault.
+  const release = hostRelease(version ?? undefined);
+  for (const family of ['haiku', 'sonnet', 'opus', 'fable'] as const) { const id = currentClaudeModel(family, release); requested.set(id, new Set(factsOf(id)!.unconditionalEffort)); }
   for (const row of configured) { const set = requested.get(row.model) ?? new Set<string>(); if (row.effort) set.add(row.effort); requested.set(row.model, set); }
   const hostVersion = version && /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
   const supportedHost = (minimum: number | undefined): boolean | null => !minimum ? null : !hostVersion ? null : Number(hostVersion[1]) > 2 || Number(hostVersion[1]) === 2 && (Number(hostVersion[2]) > 1 || Number(hostVersion[2]) === 1 && Number(hostVersion[3]) >= minimum);
   return [...requested].map(([model, effortSet]) => {
     const alias = ['haiku', 'sonnet', 'opus', 'fable'].includes(model) ? model : null;
-    const facts = factsOf(model) ?? (alias ? MODEL_FACTS.find(f => f.family === alias && !f.legacy) : null);
+    const facts = factsOf(model) ?? (alias ? factsOf(currentClaudeModel(alias as Family, release)) : null);
     const minimum = facts?.minimumHostRelease;
     const found = inventory.models.find(m => m.id === model || sameIdentity(model, m.id) || alias !== null && m.alias === alias);
     const baseOnly = !found && facts && splitModelId(model).suffix ? inventory.models.find(m => factsOf(m.id) === facts && splitModelId(m.id).suffix === '') : undefined;
@@ -67,7 +70,8 @@ export const claudeCompatibility = (inventory: ModelInventory, version: string |
     else if (inventory.error !== null) { reason = 'CLI inventory is unavailable or invalid; conflicting capabilities remain unverified'; }
     else if (baseOnly) { reason = 'CLI advertises the base model but not this context variant; variant support remains unverified'; }
     else if (!found && inventory.complete) { state = 'incompatible'; reason = 'model is absent from this CLI capability inventory (account access is separately unverified)'; }
-    else if (found && alias && facts && !sameIdentity(facts.ids[0]!, found.id)) { state = 'incompatible'; reason = `alias resolves to ${found.id}; expected the current ${facts.ids[0]}`; }
+    // An account whose plan or provider keeps the earlier served version is resolved to it; only a retired or foreign model is a fault.
+    else if (found && alias && facts && (factsOf(found.id)?.family !== alias || factsOf(found.id)!.legacy)) { state = 'incompatible'; reason = `alias resolves to ${found.id}; expected the current ${facts.ids[0]}`; }
     else if (unsupported.length) { state = 'incompatible'; reason = `CLI does not advertise effort: ${unsupported.join(', ')}`; }
     else if (found && found.efforts !== null && inventory.error === null) { state = 'compatible'; reason = 'CLI advertises this model and all offered efforts; provider/account execution remains unverified'; }
     return { model, resolved: found?.id ?? null, requestedEfforts: efforts, hostEfforts: found?.efforts ?? null, unsupportedEfforts: unsupported, state, reason };

@@ -47,8 +47,8 @@ describe('the one plugin’s hooks module', () => {
 
   it('keeps owned dispatch eligibility with all Mods off and reads only plugin option names', async () => {
     const off = { compactEnabled: false, routerEnabled: false };
-    expect([...(await registered(off)).keys()]).toEqual(['session.start', 'tool.describe', 'turn.complete', 'turn.step', 'agent.offer', 'agent.spawn', 'session.end', 'session.compact']);
-    expect([...(await registered({ ...off, enabled: true })).keys()]).toEqual(['session.start', 'tool.describe', 'turn.complete', 'turn.step', 'agent.offer', 'agent.spawn', 'session.end', 'session.compact']);
+    expect([...(await registered(off)).keys()]).toEqual(['session.start', 'tool.describe', 'turn.start', 'turn.complete', 'turn.step', 'agent.offer', 'agent.spawn', 'session.end', 'session.compact']);
+    expect([...(await registered({ ...off, enabled: true })).keys()]).toEqual(['session.start', 'tool.describe', 'turn.start', 'turn.complete', 'turn.step', 'agent.offer', 'agent.spawn', 'session.end', 'session.compact']);
   });
 
   it('registers each event once with every option at its default, both Mods on', async () => {

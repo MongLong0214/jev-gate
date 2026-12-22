@@ -31,7 +31,7 @@ import { validateChoice } from '../router-answers.js';
 import { routingContext } from '../router-context.js';
 import { offerPairs, offerRoute, pairReceipt, selectPair, type PairDecision, type PairOffer } from '../router-selection.js';
 
-export const BASELINE = { model: 'claude-opus-5-5', effort: 'xhigh' } as const;
+export const BASELINE = { model: 'claude-opus-5-6', effort: 'xhigh' } as const;
 /** dirien's anthropic-only accept bars by role rank: a cheaper role needs more certainty before it is taken. */
 export const ACCEPT = [0.85, 0.6, 0.3, 0.3] as const;
 export const OPTIONS = ['mechanical', 'routine', 'complex', 'open_problem'] as const;

@@ -88,7 +88,7 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('responsive installed Cla
         child.on('error', e => { clearTimeout(timer); reject(e); }); child.on('close', code => { clearTimeout(timer); resolve(code); });
       });
       expect(result, output.slice(-8000)).toBe(0); expect(questionSeenWhileRunning, JSON.stringify({ output: output.slice(0, 16000) })).toBe(true);
-      if (functions) { expect(allocationCalls).toBe(1); expect(pairs.length).toBeGreaterThan(0); for (const pair of pairs) expect(pair).toEqual({ model: 'claude-sonnet-5-5', effort: 'high' }); }
+      if (functions) { expect(allocationCalls).toBe(1); expect(pairs.length).toBeGreaterThan(0); for (const pair of pairs) expect(pair).toEqual({ model: 'claude-sonnet-5-6', effort: 'high' }); }
       const state = readJob(env, session); expect(state.ok && state.value).toBeTruthy(); if (!state.ok || !state.value) throw new Error('state absent');
       expect(state.value.current.prompt_id).toBe(originalPrompt); expect(state.value.current.receipts, JSON.stringify({ state: state.value.current, output: output.slice(-18000) })).toHaveLength(1);
       if (scenario === 'cancel') {

@@ -1,4 +1,4 @@
-import { MODEL_FACTS, factsOf, sameIdentity, claudeTargetAllowed } from './claude-models.js';
+import { MODEL_FACTS, factsOf, sameIdentity, claudeTargetAllowed, currentClaudeModel, lastCurrentRelease, type Family, type ModelFacts } from './claude-models.js';
 import type { RouteCandidate, Situation } from './router-selection.js';
 
 export type ModelAliases = Readonly<Record<string, string>>;
@@ -31,6 +31,17 @@ export const claudeModelAllowed = (id: string, available: readonly string[] | un
   // Official version-prefix allowlists match only a whole model segment.
   return factsOf(value) !== null && (id === value || id.startsWith(value + '-'));
 });
+/**
+ * What the host's family aliases run on Claude Code 2.1.`release`. A session on an earlier served version (`session`)
+ * keeps its aliases in that generation: a plan or provider that left it there may not serve the newer one.
+ */
+export const currentAliases = (release = Infinity, session?: string): Record<Family, string> => {
+  const upTo = Math.min(release, session ? lastCurrentRelease(session) : Infinity);
+  return { haiku: currentClaudeModel('haiku', upTo), sonnet: currentClaudeModel('sonnet', upTo), opus: currentClaudeModel('opus', upTo), fable: currentClaudeModel('fable', upTo) };
+};
+export const hostRelease = (base: string | undefined): number | undefined => { const m = /^2\.1\.(\d+)$/.exec(base ?? ''); return m ? Number(m[1]) : undefined; };
+/** Amazon Bedrock IDs, with or without an inference-profile scope (`global.`). */
+const isBedrock = (id: string): boolean => /^(?:[a-z]+\.)?anthropic\./.test(id);
 /** A smaller window needs a current complete-request bound and room for its entire maximum output. */
 export const claudeContextFits = (baseline: string, target: string, tokens?: number): boolean => {
   const base = factsOf(baseline); const candidate = factsOf(target);
@@ -46,7 +57,15 @@ export const claudeCandidates = (args: {
 }): RouteCandidate[] => {
   const baseId = resolveClaudeModel(args.baseline, args.aliases) ?? args.baseline;
   const base = factsOf(baseId);
-  const ids = [baseId, ...MODEL_FACTS.map(f => baseId.startsWith('anthropic.') ? f.ids.find(id => id.startsWith('anthropic.')) ?? '' : f.ids[0]!), ...(args.available ?? []), ...(args.preferences ?? [])];
+  const ids = [baseId, ...MODEL_FACTS.map(f => isBedrock(baseId) ? f.ids.find(isBedrock) ?? '' : f.ids[0]!), ...(args.available ?? []), ...(args.preferences ?? [])];
+  const release = hostRelease(args.hostBase);
+  // One version serves each family: the one its alias runs here, else the newest this host and session run. A tier set to a version by its ID keeps it.
+  const current = currentAliases(release, baseId);
+  const named = (args.preferences ?? []).map(factsOf);
+  const servesFamily = (f: ModelFacts): boolean => {
+    const alias = factsOf(args.aliases[f.family] ?? '');
+    return f === (alias?.family === f.family && !alias.legacy ? alias : factsOf(current[f.family])) || named.includes(f);
+  };
   const seen = new Set<string>(); const out: RouteCandidate[] = [];
   for (const wire of ids) {
     const id = resolveClaudeModel(wire, args.aliases); if (!id || seen.has(id) || [...seen].some(s => sameIdentity(s, id))) continue;
@@ -64,7 +83,8 @@ export const claudeCandidates = (args: {
       }
       if (!reason && args.switches && !args.switches.some(s => s.from === args.baseline && s.to === id)) reason = 'switch_not_allowed';
     }
-    if (!reason && f.minimumHostRelease && args.hostBase && /^2\.1\.(\d+)$/.test(args.hostBase) && Number(args.hostBase.split('.')[2]) < f.minimumHostRelease) reason = 'host_unverified';
+    if (!reason && f.minimumHostRelease && release !== undefined && release < f.minimumHostRelease) reason = 'host_unverified';
+    if (!reason && id !== baseId && !servesFamily(f)) reason = 'other_version';
     if (reason) { if (args.excluded) args.excluded[reason] = (args.excluded[reason] ?? 0) + 1; continue; }
     out.push({ id, rank: ROLES[f.family].rank, description: `${f.family} model ${id}; ${f.role ?? 'Legacy version; no comparative performance is established here.'} Product role ${ROLES[f.family].text} Documented context ${f.contextTokens} tokens. Account entitlement is not inferred.`,
       efforts: f.unconditionalEffort, omitEffort: f.unconditionalEffort.length === 0 && f.conditionalEffort.length === 0, ...(f.family === 'fable' ? { capability: FRONTIER } : {}) });

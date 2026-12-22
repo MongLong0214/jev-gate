@@ -1,6 +1,6 @@
 /**
  * Exact-model facts the policy is allowed to rely on. Source: the Claude platform model overview and effort pages,
- * read 2026-11-12. https://platform.claude.com/docs/en/models/overview and https://platform.claude.com/docs/en/build-with-claude/effort. A model absent from this table has unknown rank, capacity and effort support, and nothing here
+ * read 2026-12-22. https://platform.claude.com/docs/en/models/overview and https://platform.claude.com/docs/en/build-with-claude/effort. A model absent from this table has unknown rank, capacity and effort support, and nothing here
  * guesses them: its model and effort stay native.
  */
 export type SymbolicEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
@@ -22,7 +22,7 @@ export interface ModelFacts {
    */
   suffixes: readonly string[];
   family: Family;
-  /** Historical identity remains readable, but it is never a new automatic target. */
+  /** Historical identity remains readable, but it is never sent. An earlier version without this mark is still served. */
   legacy?: boolean;
   /** First supported Claude Code 2.1 release for this model's native request conversion. */
   minimumHostRelease?: number;
@@ -52,13 +52,30 @@ export const MODEL_FACTS: readonly ModelFacts[] = [
   { ids: ["claude-haiku-5-5", "anthropic.claude-haiku-5-5"], suffixes: [], family: "haiku", minimumHostRelease: 293, contextTokens: 1000000, maxOutputTokens: 128000, role: "For high-volume, latency-sensitive tasks such as classification, extraction, and routing", defaultEffort: "medium", unconditionalEffort: ["low", "medium", "high"], conditionalEffort: ["xhigh", "max"] },
   { ids: ["claude-haiku-4-5-20251001", "claude-haiku-4-5", "anthropic.claude-haiku-4-5", "claude-haiku-4-5@20251001"], suffixes: [], family: "haiku", legacy: true, contextTokens: 200000, maxOutputTokens: 64000, role: "Fastest model; simple tasks, lookup and mechanical transformations with clear checks.", unconditionalEffort: [], conditionalEffort: [] },
   { ids: ["claude-fable-5-2", "global.anthropic.claude-fable-5-2"], suffixes: [], family: "fable", contextTokens: 1000000, maxOutputTokens: 128000, role: "For demanding reasoning and long-horizon agentic work", defaultEffort: "high", unconditionalEffort: ["low", "medium", "high", "xhigh", "max"], conditionalEffort: [], minimumHostRelease: 321 },
+  { ids: ["claude-opus-5-6", "global.anthropic.claude-opus-5-6"], suffixes: [], family: "opus", contextTokens: 1000000, maxOutputTokens: 128000, role: "For long-running agentic coding and knowledge work", defaultEffort: "medium", unconditionalEffort: ["low", "medium", "high", "xhigh", "max"], conditionalEffort: [], minimumHostRelease: 354 },
+  { ids: ["claude-sonnet-5-6", "global.anthropic.claude-sonnet-5-6"], suffixes: [], family: "sonnet", contextTokens: 1000000, maxOutputTokens: 128000, role: "The best combination of speed and intelligence", defaultEffort: "medium", unconditionalEffort: ["low", "medium", "high", "xhigh", "max"], conditionalEffort: [], minimumHostRelease: 354 },
 ];
 
-/** One current automatic version per family; historical facts only explain older recorded executions. */
-export const currentClaudeModel = (family: Family): string => {
-  const current = MODEL_FACTS.filter(f => f.family === family && !f.legacy);
-  if (current.length !== 1) throw new Error(`ambiguous current Claude family: ${family}`);
-  return current[0]!.ids[0]!;
+/** A family's versions that may still be sent, newest first. The one before the newest stays served: hosts and plans move to a new version at different times. */
+const servedVersions = (family: Family): ModelFacts[] => MODEL_FACTS.filter(f => f.family === family && !f.legacy).sort((a, b) => b.minimumHostRelease! - a.minimumHostRelease!);
+/**
+ * The one automatic version of a family: the newest that Claude Code 2.1.`release` can run, the oldest still served when it
+ * can run none, or the newest of all when the release is unknown. Historical facts only explain older recorded executions.
+ */
+export const currentClaudeModel = (family: Family, release = Infinity): string => {
+  const served = servedVersions(family);
+  if (!served.length || served.length > 1 && served[0]!.minimumHostRelease === served[1]!.minimumHostRelease) throw new Error(`ambiguous current Claude family: ${family}`);
+  return (served.find(f => f.minimumHostRelease! <= release) ?? served.at(-1)!).ids[0]!;
+};
+/**
+ * The last host release at which `id` was its family's newest version, or Infinity when it still is or is unknown. A
+ * session on an earlier served version is there because its plan, provider or person kept it: what routing picks for it
+ * comes from the same release, since the newer versions may be switched off for that account.
+ */
+export const lastCurrentRelease = (id: string): number => {
+  const facts = factsOf(id);
+  const newer = facts && !facts.legacy ? servedVersions(facts.family).filter(f => f.minimumHostRelease! > facts.minimumHostRelease!).at(-1) : undefined;
+  return newer ? newer.minimumHostRelease! - 1 : Infinity;
 };
 
 /** The aliases the Agent tool resolves itself. Root requests never receive one of these. */

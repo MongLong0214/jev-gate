@@ -50,6 +50,10 @@ export const codexSuccessor = (id: string, catalog: readonly CodexModel[]): stri
   return best?.id ?? null;
 };
 
+/** Modes the host itself resolves or runs under, listed among a model's efforts; none is a Responses API effort. Persistent mode (GPT-6.3 Astra) omits the effort: https://learn.chatgpt.com/docs/long-running-work. */
+const HOST_EFFORTS = ['ultra', 'ultracode', 'auto', 'ultrafast', 'persistent'];
+export const hostControlledEffort = (effort: string): boolean => HOST_EFFORTS.includes(effort);
+
 /** Verified current product guidance, otherwise account descriptions; never prices or version performance guesses. */
 export const codexModelRole = (m: CodexModel): { rank: number; description: string } | undefined => {
   // Official guidance explicitly includes focused coding and well-scoped problem solving, beyond mechanical edits.
@@ -67,8 +71,9 @@ export const codexModelRole = (m: CodexModel): { rank: number; description: stri
   // The same catalog rewords the earlier Sol models ("Previous generation model for coding and everyday work.",
   // "Legacy model ..."), which the wording rules read as standard. An account not yet offered 6.2 still runs on them.
   if (m.model === 'gpt-6.2-sol' || m.model === 'gpt-6.1-sol' || m.model === 'gpt-6-sol') return deep;
-  // gpt-6-astra, now described only as previous generation, stays a root's baseline without the Astra opt-in and keeps its role.
-  if (m.model === 'gpt-6.2-astra' || m.model === 'gpt-6-astra') return frontier;
+  // 6.3 Astra takes 6.2's place in the same guidance ("Our flagship model for your hardest projects", 2026-12-22). The
+  // earlier ones, now described only as previous generation, stay a root's baseline without the Astra opt-in and keep their role.
+  if (m.model === 'gpt-6.3-astra' || m.model === 'gpt-6.2-astra' || m.model === 'gpt-6-astra') return frontier;
   const text = m.description ?? '';
   if (/frontier|most demanding|most intelligent/i.test(text)) return frontier;
   if (/fast|efficient|affordable|easier|lightweight/i.test(text)) return { rank: 0, description: 'fast: prioritize for file discovery, lookup, listing and mechanical edits with clear checks.' };
