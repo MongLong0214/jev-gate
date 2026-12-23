@@ -1974,6 +1974,32 @@ describe('root effort and the prompt cache', () => {
       expect(n.calls.map(c => c.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-5']);
     });
   });
+  // 2026-12-22: Opus turns held at xhigh moved to Sonnet after a compaction, recorded low or medium, and all 66 requests went out at xhigh.
+  it.each([
+    { name: 'moves the model at the effort the turn was sent at', tier: 'standard', opus: 'high', sonnet: 'low', calls: ['claude-opus-5-5/high', 'claude-sonnet-5-5/high', 'claude-sonnet-5-5/high'],
+      resume: { patch: { model: 'claude-sonnet-5-5', effort: 'high', effortEdit: { kind: 'set', value: 'high' } }, reasons: { model: 'selected', effort: 'turn_effort' } } },
+    { name: 'keeps the model where that effort is below the one the switch was chosen with', tier: 'standard', opus: 'low', sonnet: 'high', calls: ['claude-opus-5-5/low', 'claude-opus-5-5/low', 'claude-opus-5-5/low'],
+      resume: { patch: { effort: 'low', effortEdit: { kind: 'set', value: 'low' } }, reasons: { model: 'turn_effort', effort: 'turn_effort' } } },
+    // Haiku takes xhigh only with thinking on, which the host does not report.
+    { name: 'keeps the model where the target does not take that effort', tier: 'fast', opus: 'xhigh', sonnet: 'low', calls: Array<string>(3).fill('claude-opus-5-5/xhigh'), resume: null },
+  ])('after a compaction, $name', async ({ tier, opus, sonnet, calls, resume }) => {
+    const router = createRouter(configOf({ routeMainModel: true, routeMainEffort: true, ...SUBAGENT_OFF, ...FULL_IDS }));
+    const f = fakeEngine({ hostBase: '2.1.293', respond: async req => {
+      const [own, other] = await Promise.all([opus, sonnet].map(async effort => JSON.parse((await answering({ ...CLEAR, tier: [tier, .99], effort: [effort, .99] })(req)).text)));
+      // The baseline's effort question comes last: the options run from the least capable model up.
+      const last = Object.keys(req.questions).filter(q => q.startsWith('effort_')).sort().at(-1)!;
+      return { status: 200, text: JSON.stringify({ ...other, answers: { ...other.answers, [last]: own.answers[last] } }) };
+    } });
+    router.turnStart({ turnId: 't1', text: TEXT });
+    const n = streamNext<TurnStepEvent>();
+    const at = (index: number, messageCount: number) => drain(router.turnStep(f.engine, step({ index, messageCount, effort: 'xhigh' }), n.next));
+    // No cache is observed yet, so the switch waits for its cost and the first request runs Opus at its own effort.
+    await at(0, 40);
+    expect(f.logs.find(l => l.event === 'root')).toMatchObject({ proposed_patch: { model: tier === 'fast' ? 'claude-haiku-5-5' : 'claude-sonnet-5-5', effort: sonnet }, cost_reason: 'cost_unknown_hold' });
+    await at(1, 5); await at(2, 7);
+    expect(n.calls.map(c => `${c.model}/${c.effort}`)).toEqual(calls);
+    expect(f.logs.filter(l => l.event === 'root_resume')).toEqual(resume ? [expect.objectContaining(resume)] : []);
+  });
   it('does not count a reset as continuing a selection whose only part a pin already stopped', async () => {
     const router = createRouter(configOf(MODEL_ONLY), SWITCHES);
     const f = fakeEngine({ respond: answering({ ...CLEAR, tier: ['deep', 0.95] }) });

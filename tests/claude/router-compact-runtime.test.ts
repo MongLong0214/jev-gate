@@ -17,6 +17,9 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router root turn 
     // has a warm cache, and the turn moves to its selection.
     { name: 'moves a switch held for its cache cost once the compaction leaves no cache warm', capability: 'mechanical',
       before: Array<string>(3).fill('claude-opus-5-5:medium'), after: Array<string>(3).fill('claude-haiku-5-5:medium') },
+    // The host sends a turn's effort from its first request to its last: the switch runs on it, not on its own answer.
+    { name: 'moves that switch on the effort the turn started on, and records it', capability: 'mechanical', own: 'Strong reasoning',
+      before: Array<string>(3).fill('claude-opus-5-5:high'), after: Array<string>(3).fill('claude-haiku-5-5:high') },
   ])('$name', async scenario => {
     const temp = mkdtempSync(join(tmpdir(), 'jev-router-compact-'));
     const home = join(temp, 'home'); const config = join(home, '.claude'); const cwd = join(temp, 'project'); const trace = join(temp, 'trace');
@@ -29,10 +32,12 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router root turn 
       const body = JSON.parse(bytes.toString() || '{}');
       if (req.url === '/jev') {
         const pick = (keys: string[], key: string) => ({ type: 'choice', choice: key, confidence: .99, probabilities: Object.fromEntries(keys.map(k => [k, k === key ? .99 : .01 / (keys.length - 1)])) });
+        // The options run from the least capable model up, so the last effort question is the baseline's own.
+        const baseline = Object.keys(body.questions).filter(q => q.startsWith('effort_')).sort().at(-1);
         const answers = Object.fromEntries(Object.entries(body.questions as Record<string, { type: string; criteria: string[] | Record<string, string> }>).map(([name, q]) => {
           if (q.type === 'noul') return [name, { type: 'noul', noul: .1 }];
           if (q.type === 'choice') { const keys = Object.keys(q.criteria); return [name, pick(keys, name === 'capability' ? scenario.capability : name === 'control' ? 'task_clear' : name === 'action_risk' ? 'ordinary' : keys[0]!)]; }
-          const at = (q.criteria as string[]).findIndex(text => text.startsWith('Ordinary reasoning'));
+          const at = (q.criteria as string[]).findIndex(text => text.startsWith(name === baseline && 'own' in scenario && scenario.own || 'Ordinary reasoning'));
           return [name, { type: 'score', probabilities: Object.fromEntries((q.criteria as string[]).map((_, i) => [i, i === at ? 1 : 0])) }];
         }));
         res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ model: body.model, answers, usage: { input_tokens: 30, output_tokens: 10 } })); return;
@@ -90,6 +95,7 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router root turn 
       expect(records.filter(r => r.event === 'root_stop'), diagnostic).toEqual([]);
       // The transcript's api-request rows say each request after the reset ran with the pair the host sent.
       expect(records.filter(r => r.event === 'root_result' && r.index >= 3).map(r => `${r.requested}:${r.observed_effort}`), diagnostic).toEqual(scenario.after);
+      expect(records.filter(r => r.event === 'root_result').map(r => `${r.requested}:${r.requested_effort}`), diagnostic).toEqual([...scenario.before, ...scenario.after]);
     } finally {
       api.closeAllConnections(); await new Promise<void>(resolve => api.close(() => resolve()));
       rmSync(temp, { recursive: true, force: true });

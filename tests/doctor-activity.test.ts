@@ -144,6 +144,17 @@ describe('activity: gate_a', () => {
     expect(level([...times(40, () => call()), bad(5), bad(4), bad(3), { ...call(), written_at: ago(1) }], 'gate_a')).toBe('ok');
   });
 
+  it('warns about one outage that later calls answered after, and still fails on errors spread between answers', () => {
+    const at = (minutes: number, code: string | null = null): Rec => rec('admission_result', { attempted: true, decision: { shape: 'direct', reason: code ?? 'admission_not_worth' }, http: { status: code ? null : 200, code, duration_ms: 17 } }, minutes);
+    const outage = [...times(20, i => at(500 - i)), ...times(20, i => at(300 - i, 'network'))];
+    const c = check(run([...outage, at(30), at(20), at(10)]), 'gate_a');
+    expect(c).toMatchObject({ level: 'warn', action: expect.stringMatching(/^Nothing to fix now/) });
+    expect(c.message).toContain('20 of them in a row from 2026-10-19T22:00:00.000Z to 2026-10-19T22:19:00.000Z (network 20) and answered since');
+    expect(level([...outage, at(30), at(20)], 'gate_a')).toBe('fail');
+    expect(level(times(43, i => at(500 - i, i % 2 ? 'network' : null)), 'gate_a')).toBe('fail');
+    expect(level([...outage, ...times(12, i => at(200 - i, i % 3 === 1 ? 'timeout' : null))], 'gate_a')).toBe('fail');
+  });
+
   it('leaves a caller cancellation out of the streak, and counts a Codex Router result in it', () => {
     const cancelled = (minutes: number): Rec => rec('admission_result', { attempted: true, decision: { shape: 'direct', reason: 'aborted' }, http: { status: null, code: 'aborted', duration_ms: 10 } }, minutes);
     const codex = (ok: boolean, reason: string | null, minutes: number): Rec => rec('codex_router_result', { attempted: true, ok, reason, http: { status: ok ? 200 : 400, code: ok ? null : 'http' } }, minutes);
