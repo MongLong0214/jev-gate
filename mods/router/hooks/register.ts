@@ -172,7 +172,7 @@ const engineOf = ($: EngineInterface, log: RouterEngine['log']): RouterEngine =>
     const value = env?.trim() ? env : (await $.settings.read())['model'];
     return typeof value === 'string' && value.trim() ? value : undefined;
   },
-  transcript: async () => { const rows = await $.session.messages(); return { length: rows.length, answered: rows.some(m => m.role === 'assistant') }; },
+  transcript: async agentId => { const rows = agentId === undefined ? await $.session.messages() : await $.session.messages({ agentId }); return Array.isArray(rows) ? { length: rows.length, answered: rows.some(m => m.role === 'assistant') } : { length: 0, answered: false }; },
   loadRoot: async () => $.store.get(`${ROOT_KEY}${await $.session.id()}`),
   sessionId: () => $.session.id(),
   saveRoot: async (record, sessionId) => {
@@ -191,8 +191,7 @@ const engineOf = ($: EngineInterface, log: RouterEngine['log']): RouterEngine =>
   },
   effortCacheHits: async () => {
     const keys = (await $.store.keys()).filter(k => k.startsWith(EFFORT_KEY));
-    const hits = await Promise.all(keys.map(async k => await $.store.get(k) === true ? k.slice(EFFORT_KEY.length) : null));
-    return hits.filter((id): id is string => id !== null);
+    return new Map(await Promise.all(keys.map(async k => [k.slice(EFFORT_KEY.length), await $.store.get(k) === true] as const)));
   },
   saveEffortCache: (model, hit) => $.store.set(`${EFFORT_KEY}${model}`, hit),
   modelAliases: async () => {

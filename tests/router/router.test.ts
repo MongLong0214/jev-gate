@@ -2093,7 +2093,7 @@ describe('root effort and the prompt cache', () => {
       const router = createRouter(configOf(EFFORT_ONLY));
       const f = fakeEngine({ respond: req => answering({ ...CLEAR, effort: [wanted, .99] })(req) });
       f.engine.cacheCapability = async () => ({ host: '2.1.304', connection: 'bearer', excluded: false, hipaa: null });
-      f.engine.effortCacheHits = async () => [...stored].filter(([, hit]) => hit).map(([id]) => id);
+      f.engine.effortCacheHits = async () => new Map(stored);
       f.engine.saveEffortCache = async (id, hit) => { stored.set(id, hit); };
       const turn = async (id: string, effort: string, read: number) => {
         wanted = effort; router.turnStart({ turnId: id, text: TEXT });
@@ -2118,6 +2118,27 @@ describe('root effort and the prompt cache', () => {
     const third = session();
     await third.turn('warm', 'high', 0);
     expect(await third.turn('held', 'low', 10000)).toBe('high');
+  });
+  it.each([
+    ['another model kept its cache', { stored: [['claude-opus-5-5', true]] }, 'low', 'other_model'],
+    ['this model lost its cache', { stored: [['claude-opus-5-5', true], ['claude-opus-5-6', false]] }, 'high', undefined],
+    ['another model lost its cache', { stored: [['claude-opus-5-5', false]] }, 'high', undefined],
+    ['the credential is unknown', { stored: [['claude-opus-5-5', true]], connection: 'unknown' }, 'high', undefined],
+    ['a gateway serves the session', { stored: [['claude-opus-5-5', true]], excluded: true }, 'high', undefined],
+  ] as const)('lowers the effort of a model with no observation of its own only on evidence: %s', async (_name, given, effort, basis) => {
+    const router = createRouter(configOf(EFFORT_ONLY)); let wanted = 'high';
+    const f = fakeEngine({ hostBase: '2.1.354', respond: req => answering({ ...CLEAR, effort: [wanted, .99] })(req) });
+    f.engine.cacheCapability = async () => ({ host: '2.1.354', connection: 'connection' in given ? given.connection : 'bearer', excluded: 'excluded' in given, hipaa: null });
+    f.engine.effortCacheHits = async () => new Map(given.stored);
+    const turn = async (id: string, read: number) => {
+      router.turnStart({ turnId: id, text: TEXT });
+      const n = streamNext<TurnStepEvent>(undefined, { input_tokens: 2, output_tokens: 2, cache_read_input_tokens: read, cache_creation_input_tokens: 10000 });
+      await drain(router.turnStep(f.engine, step({ turnId: id, model: 'claude-opus-5-6', effort: 'xhigh' }), n.next)); router.turnComplete({ turnId: id }); return n.calls[0]?.effort;
+    };
+    expect(await turn('warm', 0)).toBe('high');
+    wanted = 'low';
+    expect(await turn('lower', 10000)).toBe(effort);
+    expect(f.logs.find(l => l.event === 'root' && l.turn === 'lower')?.effort_cache_basis).toBe(basis);
   });
   it('judges an effort change only on a request right after the same model\'s own (#277)', async () => {
     const router = createRouter(configOf(EFFORT_ONLY)); let wanted = 'medium';

@@ -8,11 +8,11 @@ import { describe, expect, it } from 'vitest';
 
 // A message sent to a finished subagent starts a new run of it, on the session's own effort unless the Router assesses it.
 describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router later runs of a subagent', () => {
-  it('assesses a message sent to a finished subagent and runs it at that effort', async () => {
+  it('assesses a message sent to a finished subagent and runs it at that effort, in its own process and in a later one', async () => {
     const temp = mkdtempSync(join(tmpdir(), 'jev-router-child-message-'));
     const home = join(temp, 'home'); const config = join(home, '.claude'); const cwd = join(temp, 'project'); const trace = join(temp, 'trace');
     mkdirSync(config, { recursive: true }); mkdirSync(cwd); mkdirSync(trace, { mode: 0o700 });
-    let rootStep = 0, message = 0;
+    let rootStep = 0, message = 0, resumed = false;
     const tasks: Array<{ text: string; source?: string; original_contract?: string }> = [];
     const childEfforts: string[] = [];
     const api = createServer(async (req, res) => {
@@ -37,8 +37,9 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router later runs
         rootStep++;
         if (rootStep === 1) tool = { name: 'Agent', input: { description: 'list files', subagent_type: 'general-purpose', prompt: 'CHILD-CONTRACT: list the files.', run_in_background: false } };
         if (rootStep === 2) tool = { name: 'SendMessage', input: { to: /agentId: ([a-z0-9-]+)/i.exec(all.replaceAll('\\n', '\n'))?.[1] ?? 'unknown', message: 'CHILD-LATER: rename the helper.', summary: 'rename' } };
+        if (all.includes('ROOT-RESUMED') && !resumed) { resumed = true; rootStep = 5; tool = { name: 'SendMessage', input: { to: /agentId: ([a-z0-9-]+)/i.exec(all.replaceAll('\\n', '\n'))?.[1] ?? 'unknown', message: 'CHILD-RESUMED: update the docs.', summary: 'docs' } }; }
         // The message runs the child beside the root, which stays up long enough for that run to end.
-        if (rootStep === 3) tool = { name: 'Bash', input: { command: 'sleep 4', description: 'wait' } };
+        if (rootStep === 3 || rootStep === 6) tool = { name: 'Bash', input: { command: 'sleep 4', description: 'wait' } };
       } else if (all.includes('CHILD-CONTRACT')) childEfforts.push(body.output_config?.effort);
       res.setHeader('content-type', 'text/event-stream');
       const event = (type: string, data: unknown) => res.write(`event: ${type}\ndata: ${JSON.stringify(data)}\n\n`);
@@ -61,20 +62,27 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router later runs
       expect(spawnSync('unzip', ['-q', join(temp, `jev-gate-${version}.zip`), '-d', plugin]).status).toBe(0);
       const client = join(plugin, 'mods/router/hooks/client.ts'); writeFileSync(client, readFileSync(client, 'utf8').replace('https://api.typesafe.ai/v1/systemone', `${url}/jev`));
       writeFileSync(join(config, 'settings.json'), JSON.stringify({ pluginConfigs: { 'jev-gate@inline': { options: { routerEnabled: true, routeMainModel: false, routeMainEffort: false } } } }));
-      const run = await new Promise<{ code: number | null; output: string }>((resolve, reject) => {
-        const child = spawn('claude', ['--plugin-dir', plugin, '--strict-mcp-config', '--model', 'claude-opus-5-6', '--effort', 'xhigh', '--max-turns', '8', '--allowedTools', 'Bash,Agent,SendMessage', '-p', '--', 'ROOT-PROMPT go'], { cwd, env });
+      const session = '4f2c1f0e-6f1b-4d55-9a53-0c1f4b7a2d10';
+      const claude = (...args: string[]) => new Promise<{ code: number | null; output: string }>((resolve, reject) => {
+        const child = spawn('claude', [...args.slice(0, -1), '--plugin-dir', plugin, '--strict-mcp-config', '--model', 'claude-opus-5-6', '--effort', 'xhigh', '--max-turns', '8', '--allowedTools', 'Bash,Agent,SendMessage', '-p', '--', args.at(-1)!], { cwd, env });
         child.stdin.end(); let output = '';
         child.stdout.on('data', chunk => { output += chunk; }); child.stderr.on('data', chunk => { output += chunk; });
         const timer = setTimeout(() => child.kill('SIGKILL'), 60_000);
         child.on('error', error => { clearTimeout(timer); reject(error); });
         child.on('close', code => { clearTimeout(timer); resolve({ code, output }); });
       });
+      const run = await claude('--session-id', session, 'ROOT-PROMPT go');
       expect(run.code, run.output).toBe(0);
+      const later = await claude('--resume', session, 'ROOT-RESUMED go');
+      expect(later.code, later.output).toBe(0);
       const records = readdirSync(trace).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(trace, f), 'utf8'))).filter(r => r.phase === 'mod_router').sort((a, b) => a.written_at.localeCompare(b.written_at));
       const diagnostic = JSON.stringify({ tasks, childEfforts, records });
-      expect(tasks.map(t => t.source), diagnostic).toEqual(['child_contract', 'message_to_subagent']);
+      expect(tasks.map(t => t.source), diagnostic).toEqual(['child_contract', 'message_to_subagent', 'message_to_subagent']);
       expect(tasks[1], diagnostic).toMatchObject({ text: expect.stringContaining('CHILD-LATER: rename the helper.'), original_contract: 'CHILD-CONTRACT: list the files.' });
-      expect(childEfforts, diagnostic).toEqual(['low', 'low']);
+      // The later process never saw the contract, nor the effort the conversation is cached at: it holds the one it arrived with.
+      expect(tasks[2], diagnostic).toMatchObject({ text: expect.stringContaining('CHILD-RESUMED: update the docs.') });
+      expect(tasks[2], diagnostic).not.toHaveProperty('original_contract');
+      expect(childEfforts, diagnostic).toEqual(['low', 'low', 'xhigh']);
       expect(records, diagnostic).toContainEqual(expect.objectContaining({ event: 'child_route', index: 0, later_run: true, sent: true, patch: expect.objectContaining({ effort: 'low' }) }));
     } finally {
       api.closeAllConnections(); await new Promise<void>(resolve => api.close(() => resolve()));

@@ -274,6 +274,84 @@ describe('later runs of a subagent', () => {
   });
 });
 
+describe('subagents this process did not spawn', () => {
+  const KEEPS = { host: '2.1.321', connection: 'api-key' as const, excluded: false, hipaa: false };
+  /** A router loaded over a running session: no spawn of the child was seen. */
+  const reloaded = (answered: boolean, options: Record<string, boolean> = {}) => {
+    const resolved = resolveConfig({ enabled: true, routeMainModel: false, routeMainEffort: false, ...options });
+    if (!resolved.ok) throw Error(resolved.field);
+    const router = createRouter(resolved.config, undefined, true), f = fakeEngine({ hostBase: '2.1.293', respond: req => reply(req, SONNET) });
+    f.engine.modelAliases = async () => ({ opus: OPUS, sonnet: SONNET, haiku: HAIKU });
+    f.engine.childContext = async () => ({ messages: 8, coverage: 'available', tools: [] });
+    f.engine.transcript = vi.fn(async () => ({ length: 8, answered }));
+    f.engine.cacheCapability = async () => KEEPS;
+    return { router, f };
+  };
+  const run = async (s: ReturnType<typeof reloaded>, turnId: string, text: string) => {
+    s.router.turnStart({ agentId: 'child', turnId, text });
+    return await later(s, 0, { turnId, effort: 'xhigh' });
+  };
+
+  it('assesses a message to a subagent that was idle at the reload, without a contract it never saw', async () => {
+    const s = reloaded(true);
+    expect(await run(s, 't2', 'Rename the helper.')).toEqual([step(0, { turnId: 't2', effort: 'low' })]);
+    expect(await later(s, 1, { turnId: 't2', effort: 'xhigh' })).toEqual([step(1, { turnId: 't2', effort: 'low' })]);
+    expect(s.f.engine.transcript).toHaveBeenCalledExactlyOnceWith('child');
+    expect(s.f.sent).toHaveLength(1);
+    expect(s.f.sent[0]!.state).toMatchObject({ task: { text: 'Rename the helper.', source: 'message_to_subagent' } });
+    expect((s.f.sent[0]!.state as { task: object }).task).not.toHaveProperty('original_contract');
+    expect(s.f.logs).toContainEqual(expect.objectContaining({ event: 'child_route', turn: 't2', later_run: true, sent: true, patch: expect.objectContaining({ effort: 'low' }) }));
+  });
+  it('leaves the run a reload interrupted native and assesses the message after it', async () => {
+    const s = reloaded(true);
+    expect(await later(s, 7, { turnId: 't1', effort: 'xhigh' })).toEqual([step(7, { turnId: 't1', effort: 'xhigh' })]);
+    s.router.turnComplete({ agentId: 'child', turnId: 't1', reason: 'answer' }, s.f.engine);
+    expect(s.f.sent).toHaveLength(0);
+    expect(await run(s, 't2', 'Rename the helper.')).toEqual([step(0, { turnId: 't2', effort: 'low' })]);
+    expect(s.f.logs.filter(l => l.event === 'child_route').map(l => l.skipped ?? l.sent)).toEqual(['child_unregistered', true]);
+  });
+  it('leaves a first run native when no earlier answer shows it is under way', async () => {
+    const s = reloaded(false);
+    expect(await run(s, 't1', 'List the files.')).toEqual([step(0, { turnId: 't1', effort: 'xhigh' })]);
+    expect(s.f.sent).toHaveLength(0);
+    expect(s.f.logs).toContainEqual(expect.objectContaining({ event: 'child_route', turn: 't1', skipped: 'child_unregistered', sent: false }));
+  });
+  it('holds the effort when nothing shows that a change keeps the cache it never saw', async () => {
+    const s = reloaded(true);
+    s.f.engine.cacheCapability = async () => ({ ...KEEPS, hipaa: null });
+    expect(await run(s, 't2', 'Rename the helper.')).toEqual([step(0, { turnId: 't2', effort: 'xhigh' })]);
+    expect(s.f.sent).toHaveLength(1);
+  });
+  it('keeps a completion notice native when what it continues is unknown', async () => {
+    const s = reloaded(true);
+    const notice = '<task-notification><task-id>b1</task-id><status>completed</status></task-notification>';
+    expect(await run(s, 't2', notice)).toEqual([step(0, { turnId: 't2', effort: 'xhigh' })]);
+    s.router.turnComplete({ agentId: 'child', turnId: 't2', reason: 'answer' }, s.f.engine);
+    expect(s.f.sent).toHaveLength(0);
+    expect(await run(s, 't3', 'Rename the helper.')).toEqual([step(0, { turnId: 't3', effort: 'low' })]);
+  });
+  it.each(['before', 'after'])('keeps a fork native, whose conversation opens with its parent\'s answers: first step %s its spawn lands', async order => {
+    const s = reloaded(true);
+    const landed = deferred<{ agentId: string; model: string }>();
+    const next = Object.assign(async () => await landed.promise, { signal: new AbortController().signal });
+    const spawned = s.router.agentSpawn(s.f.engine, { tool_use_id: 'fork', prompt: 'List the files.', description: 'fork', subagentType: 'fork', provider: { plugin: 'engine', tier: 'core' }, parentModel: OPUS, fork: true }, next);
+    if (order === 'after') { landed.resolve({ agentId: 'child', model: OPUS }); await spawned; }
+    else await vi.waitFor(() => expect(s.f.logs).toContainEqual(expect.objectContaining({ event: 'prepared', scope: 'spawn' })));
+    expect(await run(s, 't1', 'List the files.')).toEqual([step(0, { turnId: 't1', effort: 'xhigh' })]);
+    landed.resolve({ agentId: 'child', model: OPUS }); await spawned;
+    s.router.turnComplete({ agentId: 'child', turnId: 't1', reason: 'answer' }, s.f.engine);
+    expect(await run(s, 't2', 'And the docs.')).toEqual([step(0, { turnId: 't2', effort: 'xhigh' })]);
+    expect(s.f.sent).toHaveLength(0);
+  });
+  it('sends nothing with subagent effort routing off', async () => {
+    const s = reloaded(true, { routeSubagentEffort: false });
+    expect(await run(s, 't2', 'Rename the helper.')).toEqual([step(0, { turnId: 't2', effort: 'xhigh' })]);
+    s.router.turnComplete({ agentId: 'child', turnId: 't2', reason: 'answer' }, s.f.engine);
+    expect(await run(s, 't3', 'And the docs.')).toEqual([step(0, { turnId: 't3', effort: 'xhigh' })]);
+    expect(s.f.sent).toHaveLength(0);
+  });
+});
+
 it('D4: real Claude child step records reach activity', async () => {
   const { router, f, first } = await setup(undefined, undefined, undefined, { first: false });
   const records: Array<Record<string, unknown>> = [];
