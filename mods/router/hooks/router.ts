@@ -386,6 +386,8 @@ interface TurnRouting {
   patch: RoutingPatch;
   /** The turn's selection before cache holds and floors: what it runs once a context reset leaves no cache to protect. */
   selected?: RoutingPatch;
+  /** The effort this turn's first request went out at. The host sends it on every later one, whatever a step names (2.1.318 to 2.1.356). */
+  sentEffort?: Baseline['effort'];
   /** The reasons that selection was made for, recorded when a context reset resumes it. */
   selectedReasons?: { model: string; effort: string };
   /** A context reset put the selection back on the turn: the first step that applies it records the resume (readers join on it, not on the held decision). */
@@ -1309,6 +1311,18 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     }
   };
 
+  /**
+   * A selection as the rest of an already started turn can run it: its model at the effort the turn was sent at. A model
+   * the turn has not moved to stays held where that effort is below the one it was chosen with, or not one it takes.
+   */
+  const atSentEffort = (t: TurnRouting, selected: RoutingPatch): RoutingPatch => {
+    const sent = t.sentEffort;
+    if (!isSymbolicEffort(sent)) return selected;
+    const model = selected.model !== undefined && (selected.model === t.patch.model || pairValid(selected.model, sent) && !belowEffort(sent, turnEffort(t.baseline, selected))) ? selected.model : undefined;
+    if (t.selectedReasons) t.selectedReasons = { model: selected.model !== undefined && model === undefined ? 'turn_effort' : t.selectedReasons.model,
+      effort: sent === turnEffort(t.baseline, selected) ? t.selectedReasons.effort : 'turn_effort' };
+    return { ...(model !== undefined ? { model } : {}), ...(sent !== t.baseline.effort ? { effort: sent, effortEdit: { kind: 'set', value: sent } } : {}) };
+  };
   const contextReset = (agentId?: string): number => {
     let continued = 0;
     if (agentId) { const c = loopOf(agentId); if (c) { c.controller.abort(); c.controller = new AbortController(); delete c.cache; delete c.cacheUnseen; delete c.step; delete c.cacheEffort; c.cachePreserved = false; } }
@@ -1318,7 +1332,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       // return to the baseline's cache, the warm-effort floor) no longer applies: it goes on with its own selection.
       // A part a pin already stopped is no continuation: a turn left with none is native, as without a selection.
       for (const t of turns.values()) {
-        const s = !t.stopped && !t.pending ? t.selected : undefined;
+        const s = !t.stopped && !t.pending && t.selected ? atSentEffort(t, t.selected) : undefined;
         if (s) { t.warmEffort = null; t.baselineSeq = undefined; if (t.reached) t.reached = t.modelStopped = false; }
         if (s && (s.model && !t.modelStopped || !t.effortStopped && (s.effort !== undefined || s.effortEdit !== undefined))) { t.patch = s; t.resumed = true; continued++; }
         else { if (!t.stopped) t.stopReason = 'context_reset'; t.stopped = true; t.controller.abort(); }
@@ -1408,6 +1422,8 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     const requestStartedAt = engine.now();
     try {
       const applied = patch ? applyEffort({ ...e, ...(patch.model ? { model: patch.model } : {}), ...(patch.effort ? { effort: patch.effort } : {}) }, patch.effortEdit) : e;
+      const turn = e.agentId === undefined && e.index === 0 ? turns.get(e.turnId) : undefined;
+      if (turn) turn.sentEffort ??= applied.effort;
       const child = e.agentId ? children.get(e.agentId) : undefined;
       if (child && !own.aborted) child.lastApplied = { model: applied.model, ...(applied.effort !== undefined ? { effort: applied.effort } : {}) };
       log(engine, { event: 'model_request', hook_version: ROUTER_HOOK_VERSION, turn: e.turnId, index: e.index, agent_id: e.agentId ?? null,
