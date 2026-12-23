@@ -524,6 +524,7 @@ describe('activity: spawn_coverage', () => {
       rec('post', { caller: { agent_id: null }, subagent_type: 'general-purpose', tool_use_id: 'u1' }),
       router('child_route', { agent_id: 'fork', sent: false, skipped: 'child_unregistered' }),
       router('child_route', { agent_id: 'fork', sent: false, skipped: 'native_child' }),
+      router('child_route', { agent_id: 'fork', sent: true, later_run: true }),
     ]), 'spawn_coverage');
     expect(c).toMatchObject({ level: 'warn', message: expect.stringContaining('1 root Agent calls with neither a Router spawn record nor a Gate-owned type (general-purpose 1); 1 unregistered children ran 2 unrouted steps') });
   });
