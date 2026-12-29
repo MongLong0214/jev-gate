@@ -15,7 +15,7 @@
     "typecheck": "tsc -p tsconfig.typecheck.json && tsc -p mods/tsconfig.json",
     "pretest": "node scripts/plugin-version.mjs",
     "test": "vitest run",
-    "test:codex:runtime": "JEV_CODEX_E2E=1 vitest run tests/codex/runtime.test.ts tests/codex/connection-runtime.test.ts",
+    "test:codex:runtime": "JEV_CODEX_E2E=1 vitest run tests/codex/*runtime.test.ts --maxWorkers=1",
     "pack": "node scripts/pack.mjs",
     "validate:plugin": "node scripts/validate-plugin.mjs",
     "bench:router": "node dist/bench/router.js",

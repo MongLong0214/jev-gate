@@ -108,12 +108,24 @@ describe.skipIf(process.env['JEV_CODEX_E2E'] !== '1')('ordinary native Codex aut
       for (const result of concurrent) expect(result.code, result.output).toBe(0);
       expect((JSON.parse(readFileSync(ownerPath, 'utf8')) as { pid: number }).pid).toBe(recoveredOwner.pid);
       // A normal App Server is the app/IDE backend. No Jev launcher, remote UI bridge or provider CLI override.
-      const native = spawn('codex', ['--dangerously-bypass-hook-trust', 'app-server', '--stdio'], { env, cwd: workspace });
-      let nativeErrors = ''; native.stderr.on('data', b => { nativeErrors += String(b); });
-      const rpc = new CodexRpc(native.stdout, native.stdin); const events: Obj[] = [];
-      rpc.onNotification = m => events.push(m);
+      const events: Obj[] = []; let nativeErrors = '';
+      const openNative = () => {
+        const native = spawn('codex', ['--no-daemon', '--dangerously-bypass-hook-trust', 'app-server', '--stdio'], { env, cwd: workspace });
+        native.stderr.on('data', b => { nativeErrors += String(b); });
+        const rpc = new CodexRpc(native.stdout, native.stdin);
+        rpc.onNotification = m => events.push(m);
+        return { rpc, close: async () => {
+          rpc.close(); native.kill('SIGTERM');
+          if (native.exitCode === null && native.signalCode === null) await new Promise<void>(r => native.once('exit', () => r()));
+        } };
+      };
+      let host = openNative(), rpc = host.rpc;
+      const initialize = async () => {
+        await rpc.request('initialize', { clientInfo: { name: 'ordinary-native-fixture', version: '1' }, capabilities: { experimentalApi: true } });
+        rpc.send({ method: 'initialized' });
+      };
       try {
-        await rpc.request('initialize', { clientInfo: { name: 'ordinary-native-fixture', version: '1' }, capabilities: { experimentalApi: true } }); rpc.send({ method: 'initialized' });
+        await initialize();
         // Simulate the user's native hook trust approval only in this disposable Codex home.
         const listed = await rpc.request('hooks/list', { cwds: [workspace] });
         const hooks = (listed['data'] as Array<{ hooks: Obj[] }>).flatMap(v => v.hooks).filter(h => h['source'] === 'plugin');
@@ -125,7 +137,7 @@ describe.skipIf(process.env['JEV_CODEX_E2E'] !== '1')('ordinary native Codex aut
           while (!events.slice(at).some(m => m['method'] === 'turn/completed' && (m['params'] as Obj)['threadId'] === id) && Date.now() < until) await new Promise<void>(resolve => setTimeout(resolve, 20));
           expect(events.slice(at).some(m => m['method'] === 'turn/completed' && (m['params'] as Obj)['threadId'] === id), nativeErrors).toBe(true);
         };
-        const start = async (): Promise<string> => String(((await rpc.request('thread/start', { cwd: workspace, ephemeral: true, approvalPolicy: 'never', sandbox: 'read-only' }))['thread'] as Obj)['id']);
+        const start = async (ephemeral = true): Promise<string> => String(((await rpc.request('thread/start', { cwd: workspace, ephemeral, approvalPolicy: 'never', sandbox: 'read-only' }))['thread'] as Obj)['id']);
         if (scope === 'root') {
           // Reproduce #178 through a normal App Server: root is routed low, while native compaction keeps host high.
           writeFileSync(policyFile, JSON.stringify({ gate: { mode: 'off' } }));
@@ -143,8 +155,9 @@ describe.skipIf(process.env['JEV_CODEX_E2E'] !== '1')('ordinary native Codex aut
           expect(nativeRows.some(r => r['phase'] === 'codex_route_applied' && r['applied'] === false)).toBe(false);
           // Native tool loops preserve opaque reasoning and every tool result while reassessing visible progress.
           writeFileSync(policyFile, JSON.stringify({ gate: { mode: 'off' }, compact: { enabled: false } }));
-          mode = 'simple'; const rootContinuation = await start();
+          mode = 'simple'; const rootContinuation = await start(false);
           await turn(rootContinuation, 'Seed the native reasoning effort.');
+          const seed = requests.at(-1)!['input'] as Obj[];
           const priorFiles = new Set(readdirSync(trace));
           mode = 'continuation'; step = 0; const rootAt = requests.length;
           await turn(rootContinuation, 'Implement and verify the native continuation fixture.', 'medium');
@@ -152,6 +165,7 @@ describe.skipIf(process.env['JEV_CODEX_E2E'] !== '1')('ordinary native Codex aut
           expect(rootRequests.map(submittedEffort), nativeErrors).toEqual(['low', 'high', 'low']);
           expect((rootRequests[0]!['input'] as Obj[]).some(i => i['type'] === 'configuration_update')).toBe(true);
           expect(rootRequests.map(r => (r['reasoning'] as Obj)['effort'])).toEqual(['high', 'high', 'high']);
+          expect((rootRequests[0]!['input'] as Obj[]).slice(0, seed.length), nativeErrors).toEqual(seed);
           // Native effort changes are append-only. Every inference must replay all submitted offsets.
           for (let i = 1; i < rootRequests.length; i++) {
             const previous = rootRequests[i - 1]!['input'] as Obj[];
@@ -165,6 +179,25 @@ describe.skipIf(process.env['JEV_CODEX_E2E'] !== '1')('ordinary native Codex aut
           const applied = rootRows.filter(r => r['phase'] === 'codex_route_applied');
           expect(applied.map(r => r['index']).sort(), nativeErrors).toEqual([0, 1, 2]);
           expect(applied.every(r => r['applied'] === true), nativeErrors).toBe(true);
+          mode = 'simple';
+          await turn(rootContinuation, 'Report the result.', 'high');
+          const previous = rootRequests.at(-1)!['input'] as Obj[];
+          expect((requests.at(-1)!['input'] as Obj[]).slice(0, previous.length), nativeErrors).toEqual(previous);
+          expect(submittedEffort(requests.at(-1)!)).toBe('low');
+          // A new App Server and a new helper have no in-memory knowledge of previously routed effort.
+          const beforeResume = requests.at(-1)!['input'] as Obj[];
+          await host.close();
+          expect(JSON.parse(readFileSync(ownerPath, 'utf8')).pid).toBe(recoveredOwner.pid);
+          process.kill(recoveredOwner.pid, 'SIGKILL');
+          const restarted = await run(); expect(restarted.code, restarted.output).toBe(0);
+          expect(JSON.parse(readFileSync(ownerPath, 'utf8')).pid).not.toBe(recoveredOwner.pid);
+          host = openNative(); rpc = host.rpc;
+          await initialize();
+          await rpc.request('thread/resume', { threadId: rootContinuation, approvalPolicy: 'never', sandbox: 'read-only' });
+          await turn(rootContinuation, 'Recheck after resuming the fixture.', 'medium');
+          const afterResume = requests.at(-1)!;
+          expect((afterResume['input'] as Obj[]).slice(0, beforeResume.length), nativeErrors).toEqual(beforeResume);
+          expect(submittedEffort(afterResume)).toBe('low');
         } else {
           writeFileSync(policyFile, '{}');
           mode = 'gate'; step = 0; const gateStart = requests.length; const gate = await start();
@@ -191,7 +224,7 @@ describe.skipIf(process.env['JEV_CODEX_E2E'] !== '1')('ordinary native Codex aut
         const completedHooks = events.filter(m => m['method'] === 'hook/completed').map(m => (m['params'] as Obj)['run'] as Obj).filter(r => r['source'] === 'plugin');
         expect(completedHooks.length, nativeErrors).toBeGreaterThan(0);
         expect(completedHooks.map(r => r['status']), nativeErrors).not.toContain('failed');
-      } finally { rpc.close(); native.kill('SIGTERM'); }
+      } finally { await host.close(); }
       writeFileSync(config, readFileSync(config, 'utf8') + '\n# Owner edit while connected\n');
       const removed = cli(['plugin', 'remove', 'jev-gate@jev-auto-fixture']); expect(removed.status, removed.stderr).toBe(0); installed = false;
       const until = Date.now() + 15_000;

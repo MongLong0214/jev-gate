@@ -344,7 +344,7 @@ export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
         const requests = rows.filter(r => r['phase'] === 'codex_model_request');
         const responses = rows.filter(r => r['phase'] === 'codex_router_response');
         if (requests.length !== 1 || responses.length !== 1 || !str(requests[0]!['request_id']) ||
-            !str(responses[0]!['request_id']) || rows.some(r => r['phase'] === 'codex_model_failure')) continue;
+            !str(responses[0]!['request_id']) || rows.some(r => r['phase'] === 'codex_model_failure' || r['phase'] === 'codex_model_cancelled')) continue;
         const response = responses[0]!, usage = sub(response, 'usage');
         const fresh = tokenCount(usage['input']), read = tokenCount(usage['read']), write = tokenCount(usage['write']);
         const parts = fresh !== null && read !== null && write !== null ? tokenCount(fresh + read + write) : null;
@@ -370,7 +370,7 @@ export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
         .filter(([, n]) => n > 0).map(([reason, n]) => `${reason} ${n}`).join(', ');
       const updates = codexApplied.filter(r => r['effort_resolution'] === 'configuration_update').length;
       say(phase('codex_route_applied').some(r => r['applied'] === false) ? 'warn' : codexApplied.length ? 'ok' : 'info',
-        `codex_routing: ${phase('codex_router_result').length} Jev results, ${codexApplied.length} applied submissions (${updates} with effort history), ${skipped.length} skips${summary ? ' (' + summary + ')' : ''}. Server effort unverified.`,
+        `codex_routing: Jev results ${phase('codex_router_result').length}, applied submissions ${codexApplied.length} (${updates} with effort history), skips ${skipped.length}${summary ? ' (' + summary + ')' : ''}. Server effort unverified.`,
         'Check the selected and submitted model and effort on the same request in the trace.');
       say(counted < codexSteps.size || calls < codexJev.size ? 'warn' : 'info',
         `codex_tokens: provider ${counted ? provider : 'unknown'} (${counted}/${codexSteps.size} requests, includes ${readKnown ? reads : 'unknown'} cache reads on ${readKnown} requests), Router Jev ${calls ? routerTokens : 'unknown'} (${calls}/${codexJev.size} calls). Observed tokens only. Savings require matched OFF/ON runs.`,

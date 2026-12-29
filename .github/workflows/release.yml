@@ -1,11 +1,16 @@
 name: release
 on:
+  workflow_call:
   push:
     tags: ['v*']
 permissions:
   contents: write
 jobs:
   release:
+    if: >-
+      github.event_name == 'push' && (github.ref_type == 'tag' ||
+      (github.ref == 'refs/heads/main' && github.repository == 'MongLong0214/jev-gate' &&
+      github.actor == github.repository_owner))
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -20,13 +25,24 @@ jobs:
           cache: npm
       # The marketplace is served from main, so a tag on a commit main does not have is rejected rather than released.
       - run: git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+      - name: Bind the requested tag to this exact checkout
+        run: |
+          tag="v$(node -p "require('./package.json').version")"
+          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            test "$(git log -1 --format=%s)" = "release: publish $tag"
+            test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          else
+            test "$GITHUB_REF" = "refs/tags/$tag"
+          fi
+          echo "RELEASE_TAG=$tag" >> "$GITHUB_ENV"
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - run: npm run build
       # Rebuilds every archive the marketplace pins (from v0.6.0 the one jev-gate plugin) and refuses unless each matches
       # its SHA-256, the tag names the version, and main serves these same entries.
-      - run: node scripts/release.mjs check --tag "$GITHUB_REF_NAME" --against origin/main --out dist-release
+      - run: node scripts/release.mjs check --tag "$RELEASE_TAG" --against origin/main --out dist-release
       - run: node scripts/pack.mjs dist-release --profile codex
       - run: |
           printf '\nCodex archive SHA-256:\n\n' >> dist-release/NOTES.md
@@ -34,16 +50,31 @@ jobs:
       # main may have moved while the job ran: fetch it again and repeat the comparison just before publishing.
       - run: |
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
-          node scripts/release.mjs check --tag "$GITHUB_REF_NAME" --against origin/main
+          node scripts/release.mjs check --tag "$RELEASE_TAG" --against origin/main
+      # A tag made with GITHUB_TOKEN does not dispatch another push workflow. Never move a tag.
+      - name: Create the requested tag after main CI and all release checks
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git rev-parse origin/main)" = "$GITHUB_SHA"
+          if ! git show-ref --verify --quiet "refs/tags/$RELEASE_TAG"; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+              -f "ref=refs/tags/$RELEASE_TAG" -f "sha=$GITHUB_SHA" --silent
+          fi
+      - name: Refuse a tag pointing to any other commit
+        run: |
+          git fetch --no-tags origin "refs/tags/$RELEASE_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{commit}')" = "$GITHUB_SHA"
       # A rerun after a later step failed finds the release already published: verify it below instead of creating it.
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
-            echo "release $GITHUB_REF_NAME exists; verifying its assets"
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "release $RELEASE_TAG exists; verifying its assets"
           else
-            gh release create "$GITHUB_REF_NAME" dist-release/*.zip \
-              --verify-tag --title "$GITHUB_REF_NAME" --notes-file dist-release/NOTES.md
+            gh release create "$RELEASE_TAG" dist-release/*.zip \
+              --verify-tag --title "$RELEASE_TAG" --notes-file dist-release/NOTES.md
           fi
       # A merge between that check and the upload could still leave main serving this version with another archive or
       # other plugin files. Read back what was published and compare it, and main as it is now, with this tree. On a
@@ -52,12 +83,12 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release download "$GITHUB_REF_NAME" --pattern '*.zip' --dir published --clobber
+          gh release download "$RELEASE_TAG" --pattern '*.zip' --dir published --clobber
       - run: |
           git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
           assets=(); for f in published/*.zip; do
             case "$f" in published/jev-gate-codex-*) continue ;; esac
             assets+=(--asset "$f")
           done
-          node scripts/release.mjs check --tag "$GITHUB_REF_NAME" --against origin/main "${assets[@]}"
+          node scripts/release.mjs check --tag "$RELEASE_TAG" --against origin/main "${assets[@]}"
           cmp dist-release/jev-gate-codex-*.zip published/jev-gate-codex-*.zip

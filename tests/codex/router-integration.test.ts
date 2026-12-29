@@ -503,7 +503,7 @@ describe('original Codex root execution boundaries', () => {
     expect(f.fetchImpl).toHaveBeenCalledOnce();
     f.rpc.close();
   });
-  it.each(['exec', 'persistent', 'omitted', 'unknown', 'incremental', 'disabled'] as const)('retains %s native calls without a Jev request', async mode => {
+  it.each(['exec', 'persistent', 'omitted', 'unknown', 'incremental', 'disabled', 'unsupported-source'] as const)('retains %s native calls without a Jev request', async mode => {
     const f = await nativeBillingFixture();
     const high = { type: 'configuration_update', reasoning: { effort: 'high' } };
     const request = { ...f.request, input: [high, ...f.request.input],
@@ -512,6 +512,7 @@ describe('original Codex root execution boundaries', () => {
       ...(mode === 'omitted' ? { model: 'gpt-6.3-astra', reasoning: {}, input: f.request.input } : {}) };
     if (mode === 'disabled') saveConfig({ enabled: false });
     if (mode === 'persistent') f.policy.sessions.get('root')!.settings['effort'] = 'persistent';
+    if (mode === 'unsupported-source') f.policy.catalog[0]!['supportsReasoningEffortUpdates'] = false;
     expect((await f.policy.externalRequest('root', request, new AbortController().signal, mode === 'exec' ? 'codex_exec' : 'codex-tui')).request).toEqual(request);
     expect(f.fetchImpl).not.toHaveBeenCalled();
     f.rpc.close();
@@ -582,7 +583,7 @@ describe('original Codex root execution boundaries', () => {
       const requests = rows.filter(r => r.phase === 'codex_model_request');
       expect(requests).toHaveLength(2);
       for (const row of requests) {
-        expect(row).toMatchObject({ index: 0, request_level_effort: 'high', submitted_effort: 'low', effective_effort: 'unknown' });
+        expect(row).toMatchObject({ index: 0, request_level_effort: 'high', requested_update_effort: 'high', submitted_update_effort: 'low', submitted_effort: 'low', effective_effort: 'unknown' });
         expect(rows).toContainEqual(expect.objectContaining({ phase: 'codex_route_applied', request_id: row.request_id, applied: true, effort_resolution: 'configuration_update' }));
         expect(rows).toContainEqual(expect.objectContaining({ phase: 'codex_router_response', request_id: row.request_id, response_level_effort: 'high', observed_effort: 'unknown', effective_effort: 'unknown', provider_input_tokens: 42, usage: expect.objectContaining({ input: null, read: 0, write: null, output: 3, coverage: 'partial' }) }));
       }

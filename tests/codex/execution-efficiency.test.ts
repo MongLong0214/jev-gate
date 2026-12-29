@@ -65,6 +65,13 @@ describe('Codex routed execution guidance', () => {
     expect(JSON.stringify(original)).not.toContain('Jev routed execution');
   });
 
+  it('keeps a modern external warmup free of hints that Codex will not replay (#433)', () => {
+    const original = { ...native(), model: 'gpt-6.2-sol' };
+    const selected = { ...original, reasoning: { effort: 'low' } };
+    expect(routedExecution(original, selected)).toBe(selected);
+    expect(routedExecution(selected, selected, true)).not.toBe(selected); // managed turn/start (#399)
+  });
+
   it('leaves unchanged, unknown, incremental and unsupported contexts alone', () => {
     const contexts: Obj[] = [native(), { ...native(), previous_response_id: 'server-owned' }, { model: 'native', input: 'text' }, { ...native(), instructions: {} }];
     for (const original of contexts) {

@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.8.92 — Unreleased
+## v0.8.92 — 2026-12-29 — Route native Codex effort updates and show token coverage
 
 - Route ordinary Codex reasoning updates with the default native feature settings ([#433](https://github.com/MongLong0214/jev-gate/issues/433)). Keep the request-level effort, replay prior edits on an exact prefix, check model support and preserve opaque histories, scripted runs and persistent mode.
 - Show disabled or duplicate installations, host startup failures, submitted routes, skip reasons and token coverage in Codex doctor. Account for bounded JSON responses alongside event streams. An echoed request-level effort cannot verify an update.

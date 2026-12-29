@@ -1,4 +1,4 @@
-import { mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, statSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -30,10 +30,10 @@ describe('native effort history #433', () => {
     const resume = { ...request, input: [...next.input, opaque, low, user] };
     expect(replayEffort(root, 'session', resume, 'low')?.input).toEqual([high, low, user, opaque, ...tool, high, opaque, low, user]);
     expect(replayEffort(root, 'different', resume, 'low')).toBe(resume);
-    const dir = join(root, 'effort-history');
+    const dir = join(root, 'jev-gate', 'effort-history');
     const saved = readFileSync(join(dir, readdirSync(dir)[0]!), 'utf8');
     expect(saved).not.toMatch(/session|private|opaque/);
-    expect(JSON.parse(saved)).toHaveLength(2);
+    expect(JSON.parse(saved).edits).toHaveLength(2);
   });
   it('never carries an old edit into a changed or compacted prefix', () => {
     const root = state();
@@ -44,14 +44,29 @@ describe('native effort history #433', () => {
     }
   });
   it('preserves native history on state failure, malformed storage or symlink', () => {
-    const root = state(), dir = join(root, 'effort-history');
+    const root = state(), dir = join(root, 'jev-gate', 'effort-history');
     replayEffort(root, 's', request, 'low');
     const file = join(dir, readdirSync(dir)[0]!);
-    writeFileSync(file, '[{}]');
+    expect(statSync(dir).mode & 0o777).toBe(0o700);
+    expect(statSync(file).mode & 0o777).toBe(0o600);
+    chmodSync(file, 0o644);
+    expect(replayEffort(root, 's', request, 'low')).toBeNull();
+    chmodSync(file, 0o600);
+    writeFileSync(file, JSON.stringify({ version: 1, edits: [{}] }));
     expect(replayEffort(root, 's', request, 'low')).toBeNull();
     rmSync(file); symlinkSync(join(root, 'absent'), file);
     expect(replayEffort(root, 's', request, 'low')).toBeNull();
     expect(replayEffort(file, 's', request, 'low')).toBeNull();
+  });
+  it('never creates history below a linked or shared Jev directory', () => {
+    const root = state(), other = state(), dir = join(root, 'jev-gate');
+    symlinkSync(other, dir);
+    expect(replayEffort(root, 's', request, 'low')).toBeNull();
+    expect(readdirSync(other)).toEqual([]);
+    rmSync(dir);
+    replayEffort(root, 's', request, 'low');
+    chmodSync(dir, 0o755);
+    expect(replayEffort(root, 's', request, 'low')).toBeNull();
   });
   it.each([{ previous_response_id: 'p' }, { model: 'gpt-5.6-luna' }, { agents: [] }, { reasoning: {} },
     { input: [high, { type: 'compaction' }, user] }, { input: [high, { ...user, agent_id: 'a' }] },

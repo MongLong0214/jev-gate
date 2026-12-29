@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from 'node:crypto';
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { lstatSync } from 'node:fs';
 import { join } from 'node:path';
+import { privateDirectory, readPrivateJson, writePrivateJson } from '../credentials.js';
 import type { CodexModel } from './router.js';
 import { obj, type Obj } from './source.js';
 
@@ -63,16 +64,18 @@ const valid = (edit: Edit, previous: number): boolean => !!edit && Number.isSafe
 export const replayEffort = (root: string, id: string, request: Obj, target: unknown, candidate?: CodexModel): Obj | null => {
   if (!effortValue(target) || !Array.isArray(request['input']) || !routableUpdate(request)) return null;
   const input: unknown[] = request['input'];
-  const dir = join(root, 'effort-history'), file = join(dir, digest(id) + '.json');
+  const state = join(root, 'jev-gate'), dir = join(state, 'effort-history');
+  const file = join(dir, digest(id) + '.json');
   try {
-    mkdirSync(dir, { recursive: true, mode: 0o700 });
-    if (!lstatSync(dir).isDirectory()) return null;
+    privateDirectory(state);
+    privateDirectory(dir);
     let edits: Edit[] = [];
     try {
-      const stat = lstatSync(file);
-      if (!stat.isFile() || stat.size > 256 * 1024) return null;
-      edits = JSON.parse(readFileSync(file, 'utf8'));
-      if (!Array.isArray(edits) || edits.length > 1024 || !edits.every((e, i) => valid(e, edits[i - 1]?.length ?? 0))) return null;
+      lstatSync(file); // Only absence permits a new history. Reject unreadable or unexpected state.
+      const record = readPrivateJson(file, 256 * 1024);
+      if (record?.['version'] !== 1 || !Array.isArray(record['edits'])) return null;
+      edits = record['edits'];
+      if (edits.length > 1024 || !edits.every((e, i) => valid(e, edits[i - 1]?.length ?? 0))) return null;
     } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
 
     const hash = createHash('sha256');
@@ -100,11 +103,7 @@ export const replayEffort = (root: string, id: string, request: Obj, target: unk
       const user = input.findLastIndex(v => obj(v)?.['role'] === 'user');
       const at = user > last && user >= (previous?.length ?? 0) && user === input.length - 1 ? user : input.length;
       const edit = { length: input.length, hash: hash.digest('hex'), at, effort: target };
-      const tmp = file + '.' + randomUUID();
-      try {
-        writeFileSync(tmp, JSON.stringify([...matched, edit]), { mode: 0o600, flag: 'wx' });
-        renameSync(tmp, file);
-      } finally { rmSync(tmp, { force: true }); }
+      writePrivateJson(file, { version: 1, edits: [...matched, edit] });
       insert(edit);
     }
     if (!result.length) return request;

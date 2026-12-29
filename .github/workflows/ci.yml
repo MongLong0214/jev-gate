@@ -65,9 +65,20 @@ jobs:
             sudo apparmor_parser -r /etc/apparmor.d/bwrap-userns-restrict
           fi
       - name: Verify default Codex reasoning updates, resume, compaction and encrypted worker continuations
-        run: npm exec --yes --package=@openai/codex@latest -- env JEV_CODEX_E2E=1 node node_modules/vitest/vitest.mjs run tests/codex/connection-runtime.test.ts tests/codex/native-cache-contract-runtime.test.ts tests/codex/worker-history-runtime.test.ts tests/codex/hook-upgrade-runtime.test.ts tests/codex/response-terminal-runtime.test.ts --maxWorkers=1
+        run: npm exec --yes --package=@openai/codex@latest -- npm run test:codex:runtime
       # doctor performs no inference and needs no key or login; it only reports missing ones.
       - run: node dist/cli.js doctor
       # main serves the marketplace: its jev-gate entry must pin the archive this tree builds.
       - if: github.base_ref == 'main' || github.ref == 'refs/heads/main'
         run: node scripts/release.mjs check
+
+  # Explicit owner request only. Ordinary merges and pull requests never publish.
+  publish:
+    needs: offline
+    if: >-
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'MongLong0214/jev-gate' && github.actor == github.repository_owner &&
+      startsWith(github.event.head_commit.message, 'release: publish v')
+    permissions:
+      contents: write
+    uses: ./.github/workflows/release.yml

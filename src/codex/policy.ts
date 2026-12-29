@@ -276,6 +276,9 @@ export class CodexPolicy {
       return { request };
     };
     if (!update.effort || !routableUpdate(request)) return preserve('configuration_update_native_history', true);
+    // Existing catalog metadata can explicitly rule out the native history before a paid decision.
+    const source = this.catalog.find(m => m.model === request['model']);
+    if (source && !acceptsHistory(source, request)) return preserve('configuration_update_native_history', true);
     // An update by itself on an already judged step is an explicit host change, not fresh work.
     if (session && Array.isArray(request['input']) && obj(request['input'].at(-1))?.['type'] === 'configuration_update') {
       const prior = { ...request, input: request['input'].slice(0, -1) };
@@ -1177,7 +1180,8 @@ export class CodexPolicy {
     const binding: CodexSubmission = { ...submitted, updatePresent: update.present, ...(shape ? { cacheInput: shape } : {}) };
     session.lastSubmitted = binding;
     this.trace?.write('codex_model_request', { host: 'codex', session_id: session.id, prompt_id: session.prompt, request_id: submitted.requestId,
-      request_level_effort: topLevel ?? null, requested_update_effort: update.effort, effective_effort: 'unknown', effort_cache: 'native_configuration_update_unverified',
+      request_level_effort: topLevel ?? null, requested_update_effort: requestedUpdateEffort(transformation?.native ?? request).effort,
+      submitted_update_effort: update.effort, effective_effort: 'unknown', effort_cache: 'native_configuration_update_unverified',
       context_epoch: submitted.epoch,
       ...(transformation ? { input_change: { ...requestChange(transformation.native, request), execution_guidance_added: transformation.guidance,
         compact_applied: transformation.compact?.applied ?? false, compact_receipt_id: transformation.compact?.request_id ?? null } } : {}),
