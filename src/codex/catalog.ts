@@ -9,14 +9,14 @@ export const normalizeCatalog = (raw: readonly unknown[], complete: boolean): Ca
   for (const value of raw) {
     if (!record(value) || typeof value['model'] !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._:/@-]{0,159}$/.test(value['model']) ||
         !Array.isArray(value['supportedReasoningEfforts']) || value['supportedReasoningEfforts'].some(e => !record(e) || typeof e['reasoningEffort'] !== 'string' || !/^[a-z]{1,24}$/.test(e['reasoningEffort'])) ||
-        ['hidden', 'isDefault'].some(k => value[k] !== undefined && typeof value[k] !== 'boolean') ||
+        ['hidden', 'isDefault', 'supportsReasoningEffortUpdates', 'supports_reasoning_effort_updates'].some(k => value[k] !== undefined && typeof value[k] !== 'boolean') ||
         ['description', 'displayName', 'defaultReasoningEffort'].some(k => value[k] !== undefined && typeof value[k] !== 'string') ||
         value['inputModalities'] !== undefined && (!Array.isArray(value['inputModalities']) || value['inputModalities'].some(m => typeof m !== 'string'))) { drop('malformed'); continue; }
     const model = value as unknown as CodexModel;
     if (new Set(model.supportedReasoningEfforts.map(e => e.reasoningEffort)).size !== model.supportedReasoningEfforts.length ||
         model.defaultReasoningEffort !== undefined && !model.supportedReasoningEfforts.some(e => e.reasoningEffort === model.defaultReasoningEffort)) { drop('capability_invalid'); continue; }
     if (conflicts.has(model.model)) { drop('duplicate_conflict'); continue; }
-    const fingerprint = (m: CodexModel): string => JSON.stringify({ efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort).sort(), default: m.defaultReasoningEffort, hidden: m.hidden ?? false, modalities: m.inputModalities?.slice().sort(), capabilities: m.capabilities });
+    const fingerprint = (m: CodexModel): string => JSON.stringify({ efforts: m.supportedReasoningEfforts.map(e => e.reasoningEffort).sort(), default: m.defaultReasoningEffort, hidden: m.hidden ?? false, updates: [m['supportsReasoningEffortUpdates'], m['supports_reasoning_effort_updates']], modalities: m.inputModalities?.slice().sort(), capabilities: m.capabilities });
     const prior = models.get(model.model);
     if (prior && fingerprint(prior) !== fingerprint(model)) { models.delete(model.model); conflicts.add(model.model); drop('duplicate_conflict'); }
     else if (!prior) models.set(model.model, model);

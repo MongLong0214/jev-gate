@@ -23,10 +23,20 @@ export const observeResponseStream = (response: IncomingMessage, completed: (res
   const source = inflate ?? response;
   const decoder = new StringDecoder('utf8');
   const limit = 4 * 1024 * 1024;
+  // Compatible upstreams may return one JSON response instead of SSE.
+  const json = /^application\/json(?:;|$)/i.test(String(response.headers['content-type'] ?? ''));
   let line = ''; let data: string[] = []; let size = 0; let discarded = false; let skipLf = false;
   source.once('end', () => {
     // A dropped or unterminated event could contain the terminal response. Only a
     // fully observed, clean EOF establishes that no terminal event arrived.
+    if (json) {
+      try {
+        const value = !discarded && observable && response.complete !== false && obj(JSON.parse(line + decoder.end()));
+        if (value && value['status'] === 'completed') completed(value);
+        else if (value && (value['status'] === 'failed' || value['status'] === 'incomplete')) failed?.(value);
+      } catch { /* Malformed or partial JSON is not a confirmed terminal event. */ }
+      finish(); return;
+    }
     if (decoder.end() || line || data.length || discarded) observable = false;
     finish(response.complete !== false);
   });
@@ -61,6 +71,7 @@ export const observeResponseStream = (response: IncomingMessage, completed: (res
       // Keep a nonempty sentinel until the next empty line, without retaining oversized payloads.
       line = discarded ? (line || (value.length ? '!' : '')) : line + value;
     };
+    if (json) { append(text); return; }
     while ((match = delimiters.exec(text))) {
       append(text.slice(start, match.index)); newline();
       start = delimiters.lastIndex;

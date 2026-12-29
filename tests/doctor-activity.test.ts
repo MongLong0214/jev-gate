@@ -81,6 +81,29 @@ describe('dashboard activity facts from doctor', () => {
     expect(check(run([result, gate], { now: NOW + (24 * 60 - 10) * 60_000 }), 'router_applied')).toMatchObject({ level: 'info', message: expect.stringContaining('0 requests with an observed model') });
   });
 
+  it('separates provider sends, cache reads, routing decisions, applications and skips', () => {
+    const rows = [rec('codex_router_intent', { request_id: 'j' }),
+      rec('codex_router_result', { request_id: 'j', jev: { usage: { input_tokens: 25, output_tokens: 4 } } }),
+      rec('codex_router_skipped', { reason: 'pinned' }), rec('codex_router_skipped', { reason: 'sensitive-canary' }),
+      rec('codex_model_request', { request_id: 'a' }), rec('codex_model_request', { request_id: 'retry' }),
+      rec('codex_route_applied', { request_id: 'a', applied: true, effort_resolution: 'configuration_update' }),
+      rec('codex_router_response', { request_id: 'a', provider_input_tokens: 51, usage: { read: 31, output: 3, coverage: 'partial' } }),
+      rec('codex_router_response', { request_id: 'retry', usage: { input: 8, read: 40, write: 2, output: 5, coverage: 'complete' } })];
+    const activity = run([], { traces: { codex: { records: rows, unreadable: 0 } } });
+    expect(check(activity, 'codex_routing').message).toContain('Jev results 1, applied submissions 1 (1 with effort history), skips 2 (pinned 1)');
+    expect(check(activity, 'codex_routing').message).not.toContain('sensitive-canary');
+    expect(check(activity, 'codex_tokens')).toMatchObject({ level: 'info', message: expect.stringContaining('provider 109 (2/2 requests, includes 71 cache reads on 2 requests), Router Jev 29 (1/1 calls)') });
+  });
+  it('does not turn lost, contradictory or duplicate receipts into zero usage or estimated savings', () => {
+    const result = rec('codex_router_response', { request_id: 'a', provider_input_tokens: 50, usage: { read: 31, output: 3, coverage: 'partial' } });
+    const rows = [rec('codex_router_intent', { request_id: 'j' }),
+      rec('codex_model_request', { request_id: 'a' }), result, result,
+      rec('codex_model_request', { request_id: 'b' }), { ...result, request_id: 'b', provider_input_tokens: 12 },
+      rec('codex_model_request', { request_id: 'c' }), rec('codex_model_failure', { request_id: 'c' }),
+      rec('codex_model_request', { request_id: 'd' }), { ...result, request_id: 'd' }, rec('codex_model_cancelled', { request_id: 'd' })];
+    const activity = run([], { traces: { codex: { records: rows, unreadable: 0 } } });
+    expect(check(activity, 'codex_tokens')).toMatchObject({ level: 'warn', message: expect.stringContaining('provider unknown (0/4 requests, includes unknown cache reads on 0 requests), Router Jev unknown (0/1 calls)') });
+  });
   it('counts Codex provider applications from their actual receipt, separately from selection', () => {
     const rows = [rec('codex_router_result', { selected_model: 'gpt-6-sol', selected_effort: 'low', applied: false }),
       rec('codex_route_applied', { request_id: 'sent', selected_model: 'gpt-6-sol', selected_effort: 'low', applied: true }),

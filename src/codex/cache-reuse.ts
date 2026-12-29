@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { estimateTokens } from '../outbound-text.js';
+import { requestedUpdateEffort } from './effort-update.js';
 import { obj, type Obj } from './source.js';
 import { CODEX_CREDIT_RATES, type CodexBilling } from './route-cost.js';
 
@@ -37,10 +38,11 @@ const prefix = (a: RequestShape, b: RequestShape): { items: number; tokens: numb
 export const requestChange = (before: Obj, after: Obj): Obj => {
   const a = requestShape(before), b = requestShape(after);
   if (!a || !b) return { basis: 'serialized_input_estimate', reason: 'input_shape_unknown' };
+  const effort = (r: Obj) => requestedUpdateEffort(r).effort ?? obj(r['reasoning'])?.['effort'];
   const shared = prefix({ ...a, settings: b.settings }, b);
   return { basis: 'serialized_input_estimate', first_changed_item: shared.items === a.items.length && shared.items === b.items.length ? null : shared.items,
     estimated_input_tokens_delta: b.tokens - a.tokens, retained_suffix_estimated_tokens: Math.max(0, b.tokens - shared.tokens),
-    model_changed: a.model !== b.model, effort_changed: obj(before['reasoning'])?.['effort'] !== obj(after['reasoning'])?.['effort'],
+    model_changed: a.model !== b.model, effort_changed: effort(before) !== effort(after),
     settings_changed: a.settings !== b.settings, server_cache_effect: 'unmeasured' };
 };
 

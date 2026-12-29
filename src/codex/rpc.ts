@@ -3,7 +3,7 @@ import type { Readable, Writable } from 'node:stream';
 import { obj, type Obj } from './source.js';
 
 export class RpcRequestError extends Error {
-  constructor(readonly kind: 'unavailable' | 'write' | 'timeout' | 'rejected' | 'closed', readonly attempted: boolean) { super(kind === 'closed' ? 'Codex App Server disconnected' : `Codex request ${kind}`); }
+  constructor(readonly kind: 'unavailable' | 'write' | 'timeout' | 'rejected' | 'closed', readonly attempted: boolean, readonly managedPreferencesFailed = false) { super(kind === 'closed' ? 'Codex App Server disconnected' : `Codex request ${kind}`); }
 }
 
 /** Bidirectional App Server transport. Internal, client and server request ids occupy separate namespaces. */
@@ -63,7 +63,11 @@ export class CodexRpc {
     const pending = this.pending.get(id);
     if (pending) {
       clearTimeout(pending.timer); this.pending.delete(id);
-      if (message['error']) pending.reject(new RpcRequestError('rejected', true));
+      if (message['error']) {
+        // Keep the provider's arbitrary error text out of reports.
+        const detail = obj(message['error'])?.['message'];
+        pending.reject(new RpcRequestError('rejected', true, typeof detail === 'string' && detail.includes('Failed to synchronize managed preferences')));
+      }
       else pending.resolve(obj(message['result']) ?? {});
       return;
     }

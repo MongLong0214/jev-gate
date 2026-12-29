@@ -15,9 +15,9 @@ afterEach(() => dirs.splice(0).forEach(dir => rmSync(dir, { recursive: true, for
 const temporary = () => { const path = mkdtempSync(join(tmpdir(), 'jev-doctor-test-')); dirs.push(path); return path; };
 const claudeModels = [{ value: 'haiku', resolvedModel: 'claude-haiku-5-5', supportsEffort: true, supportedEffortLevels: ['low', 'medium', 'high'] }];
 const codexModel = (model = 'gpt-6-luna', efforts = ['low', 'medium', 'high', 'xhigh', 'max']) => ({ model, description: 'Fast and affordable model for easier tasks', supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) });
-function fixture(host: 'claude' | 'codex', rows: unknown[], delayedVersion = false, hooks: unknown[] = []) {
+function fixture(host: 'claude' | 'codex', rows: unknown[], delayedVersion = false, hooks: unknown[] = [], plugins: boolean[] = [], managedFailure = false, persistent = false) {
   const dir = temporary(), log = join(dir, 'rpc.log');
-  const script = `#!${process.execPath}\nif(process.argv.includes('--version')){if(${delayedVersion})setTimeout(()=>{},60000);else console.log('${host === 'claude' ? '2.1.294 (Claude Code)' : 'codex-cli 0.161.0'}')}else if(process.argv[2]==='auth'){console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai'}))}else{const fs=require('node:fs'),readline=require('node:readline');const rows=${JSON.stringify(rows)};readline.createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);fs.appendFileSync(process.env.PROBE_LOG,JSON.stringify(r)+'\\n');if(r.type==='control_request')process.stdout.write(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:r.request_id,response:{models:rows}}})+'\\n');else if(r.id)process.stdout.write(JSON.stringify({id:r.id,result:r.method==='initialize'?{}:r.method==='hooks/list'?{data:[{hooks:${JSON.stringify(hooks)}}]}:{data:rows,nextCursor:null}})+'\\n')});}`;
+  const script = `#!${process.execPath}\nif(process.argv.includes('--version')){if(${delayedVersion})setTimeout(()=>{},60000);else console.log('${host === 'claude' ? '2.1.294 (Claude Code)' : 'codex-cli 0.161.0'}')}else if(process.argv[2]==='plugin'){console.log(JSON.stringify({installed:${JSON.stringify(plugins)}.map(enabled=>({name:'jev-gate',installed:true,enabled}))}))}else if(process.argv[2]==='auth'){console.log(JSON.stringify({loggedIn:true,authMethod:'claude.ai'}))}else{const fs=require('node:fs'),readline=require('node:readline');const rows=${JSON.stringify(rows)};readline.createInterface({input:process.stdin}).on('line',line=>{const r=JSON.parse(line);fs.appendFileSync(process.env.PROBE_LOG,JSON.stringify(r)+'\\n');if(r.type==='control_request')process.stdout.write(JSON.stringify({type:'control_response',response:{subtype:'success',request_id:r.request_id,response:{models:rows}}})+'\\n');else if(r.method==='model/list'&&${managedFailure})process.stdout.write(JSON.stringify({id:r.id,error:{message:'private-canary Failed to synchronize managed preferences'}})+'\\n');else if(r.id)process.stdout.write(JSON.stringify({id:r.id,result:r.method==='initialize'?{}:r.method==='plugin/installed'&&!${managedFailure}?{marketplaces:[{plugins:${JSON.stringify(plugins)}.map(enabled=>({name:'jev-gate',installed:true,enabled}))}]}:r.method==='config/read'?{config:{model_reasoning_effort:${persistent}?'persistent':'high',other:'private-canary'}}:r.method==='hooks/list'?{data:[{hooks:${JSON.stringify(hooks)}}]}:{data:rows,nextCursor:null}})+'\\n')});}`;
   writeFileSync(join(dir, host), script); chmodSync(join(dir, host), 0o700);
   return { dir, log, env: { PATH: `${dir}:${dirname(process.execPath)}`, HOME: dir, CODEX_HOME: dir, XDG_STATE_HOME: join(dir, 'state'), PROBE_LOG: log } };
 }
@@ -70,10 +70,10 @@ describe('Doctor native model and effort compatibility', () => {
     const requests = readFileSync(fake.log, 'utf8').trim().split('\n').map(line => JSON.parse(line));
     expect(requests).toEqual([{ type: 'control_request', request_id: 'jev-doctor-models', request: { subtype: 'initialize' } }]);
   });
-  it('queries Codex only with initialize/model-list RPCs and enumerates all supported efforts', async () => {
+  it('queries Codex only with read-only inventory RPCs and enumerates all supported efforts', async () => {
     const fake = fixture('codex', [codexModel()]), inventory = await codexModelInventory(fake.env, fake.dir);
     expect(inventory.complete).toBe(true); expect(inventory.models[0]?.efforts).toEqual(['low', 'medium', 'high', 'xhigh', 'max']);
-    expect(readFileSync(fake.log, 'utf8').trim().split('\n').map(line => JSON.parse(line).method)).toEqual(['initialize', 'initialized', 'model/list', 'hooks/list']);
+    expect(readFileSync(fake.log, 'utf8').trim().split('\n').map(line => JSON.parse(line).method)).toEqual(['initialize', 'initialized', 'model/list', 'hooks/list', 'plugin/installed', 'config/read']);
     expect(codexCompatibility(inventory, fake.env).find(v => v.model === 'gpt-6-luna')?.state).toBe('compatible');
   });
   it('rejects unavailable explicit Codex targets and unsupported owned-profile efforts', () => {
@@ -140,6 +140,24 @@ describe('Doctor reports', () => {
     expect(trust).toHaveLength(1); expect(trust[0]!.level).toBe(level); expect(trust[0]!.group).toBe('host');
     if (level === 'fail') { expect(result.ok).toBe(false); expect(trust[0]!.message).toContain(`1 of 3 installed Jev Gate hooks are not approved (${trustStatus})`); expect(trust[0]!.action).toContain('/hooks'); }
     expect(readFileSync(fake.log, 'utf8')).not.toMatch(/config\/batchWrite|config\/value\/write|turn\/start/);
+  });
+  it.each([[false], [true, true]])('fails for disabled or duplicate plugin installations (%s)', async (...plugins) => {
+    const fake = fixture('codex', [codexModel()], false, [], plugins);
+    const result = await codexDoctor(join(__dirname, '../plugins/codex'), fake.env, fake.dir);
+    expect(result.report.checks.some(c => c.level === 'fail' && /installed but disabled|Multiple Jev Gate/.test(c.message))).toBe(true);
+  });
+  it('reports a pinned persistent default without exposing unrelated settings', async () => {
+    const fake = fixture('codex', [codexModel()], false, [], [true], false, true);
+    const result = await codexDoctor(join(__dirname, '../plugins/codex'), fake.env, fake.dir);
+    expect(result.report.checks.some(c => c.message.includes('defaults to persistent'))).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('private-canary');
+  });
+  it('identifies managed preferences failures without reporting raw RPC details', async () => {
+    const fake = fixture('codex', [], false, [], [false], true);
+    const result = await codexDoctor(join(__dirname, '../plugins/codex'), fake.env, fake.dir);
+    expect(result.report.checks.some(c => c.level === 'fail' && c.message.includes('managed preferences'))).toBe(true);
+    expect(result.report.checks.some(c => c.message.includes('installed but disabled'))).toBe(true);
+    expect(JSON.stringify(result)).not.toContain('private-canary');
   });
   it('keeps hook approval unverified when no Jev Gate hook is listed', async () => {
     const fake = fixture('codex', [codexModel()]);

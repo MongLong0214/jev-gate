@@ -104,7 +104,9 @@ codex plugin marketplace add /absolute/path/to/extracted-plugin
 codex plugin add jev-gate@jev-gate-codex
 ```
 
-Enter your key in the automatic local screen and use ordinary Codex in your project. The plugin discovers the workspace and automatically adds the official `openai_base_url` connection setting. The built-in `openai` provider, login, model and effort settings stay in place; no manual config editing is needed. Start a fresh Codex host after installation or upgrade; a running host retains its loaded endpoint. Review installed hooks in `/hooks` if Codex asks for native trust. Keep one Jev Gate installation enabled. Automatic connection was tested with Codex CLI 0.172.0 and Node 22.15+.
+Enter your key in the automatic local screen and use ordinary Codex in your project. The plugin discovers the workspace and automatically adds the official `openai_base_url` connection setting. The built-in `openai` provider, login, model and effort settings stay in place; no manual config editing is needed. Start a fresh Codex host after installation or upgrade; a running host retains its loaded endpoint. Review installed hooks in `/hooks` if Codex asks for native trust. Keep one Jev Gate installation enabled. Requires Node 22.15+. Native connection tests use Codex CLI 0.180.0 with a local test API.
+
+**Checking routing** — Use an interactive Codex session with a standard effort such as `high`. Scripted `codex exec` and persistent mode keep their model and effort. Run `node "<Codex plugin path>/dist/cli.mjs" doctor --verbose` to see the installation, hook trust, applied requests, skips and recorded usage. A routed request alone cannot establish a token saving. [Effort history and measurement](plugins/codex/README.md#reasoning-effort-and-token-usage)
 
 Both hosts share one private key and dashboard. Installing from source is for development; run `npm ci` and `npm run build` before registering the checkout. [Codex configuration and troubleshooting](plugins/codex/README.md).
 

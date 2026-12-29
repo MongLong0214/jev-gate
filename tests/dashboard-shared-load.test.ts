@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -5,10 +6,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { applyPatch } from './live-frames.js';
 
 const settingsReads = vi.hoisted(() => ({ count: 0 }));
-const watchEvents = vi.hoisted(() => ({ dropped: false }));
+const watchEvents = vi.hoisted(() => ({ dropped: false, unavailable: false }));
 vi.mock('node:fs', async original => {
   const actual = await original<typeof import('node:fs')>();
-  return { ...actual, watch: (path: string, listener: (event: string, name: string | null) => void) => actual.watch(path, (event, name) => { if (!watchEvents.dropped) listener(event, name); }) };
+  return { ...actual, watch: (path: string, listener: (event: string, name: string | null) => void) => {
+    if (!watchEvents.unavailable) return actual.watch(path, (event, name) => { if (!watchEvents.dropped) listener(event, name); });
+    const watcher = Object.assign(new EventEmitter(), { close() {} });
+    queueMicrotask(() => watcher.emit('error', new Error('EMFILE')));
+    return watcher;
+  } };
 });
 vi.mock('../src/recording.js', async original => {
   const actual = await original<typeof import('../src/recording.js')>();
@@ -44,7 +50,7 @@ const { activityHandler } = await import('../src/activity-engine.js');
 const { setRecording } = await import('../src/recording.js');
 
 const dirs: string[] = [];
-afterEach(() => { watchEvents.dropped = false; gate.hold = null; gate.fail = false; gate.ms = null; gate.starts = []; gate.ends = []; for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
+afterEach(() => { watchEvents.unavailable = false; watchEvents.dropped = false; gate.hold = null; gate.fail = false; gate.ms = null; gate.starts = []; gate.ends = []; for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true }); });
 const make = (): string => { const dir = mkdtempSync(join(tmpdir(), 'jev-shared-load-')); dirs.push(dir); return dir; };
 
 // #210: concurrent viewers and snapshot requests share one rebuild instead of each computing the history.
@@ -195,7 +201,8 @@ describe('dashboard snapshot latency (#215)', () => {
     }
   });
 
-  it('brings the frame up to date when no viewer keeps it current', async () => {
+  it.each([false, true])('refreshes a viewerless snapshot before the next metadata check (watch unavailable=%s)', async unavailable => {
+    watchEvents.unavailable = unavailable;
     const trace = make();
     record(trace, 'a.json');
     const server = await startDashboard({ traceDir: trace, env: { HOME: make(), JEV_GATE_STATE_DIR: make() } }, 0);
@@ -372,7 +379,8 @@ describe('event driven dashboard (#327)', () => {
     } finally { release(); await stream.close(); await server.close(); }
   });
 
-  it('recovers dropped file and preference notifications promptly with one load only when metadata changes', async () => {
+  it.each([false, true])('recovers dropped notifications with one load only when metadata changes (watch unavailable=%s)', async unavailable => {
+    watchEvents.unavailable = unavailable;
     const trace = make(), env = { HOME: make(), JEV_GATE_STATE_DIR: make() }; record(trace, 'a.json');
     const server = await startDashboard({ traceDir: trace, env }, 0), stream = await viewer(server.url);
     try {

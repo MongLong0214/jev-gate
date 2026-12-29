@@ -491,6 +491,104 @@ describe('original Codex root execution boundaries', () => {
     expect(records).toContainEqual(expect.objectContaining({ phase: 'codex_model_request', request_id: submitted.requestId, submitted_model: selected.model }));
     f.rpc.close();
   });
+  it.each(['model', 'effort'] as const)('routes just the enabled %s dimension with native updates', async dimension => {
+    const f = await nativeBillingFixture();
+    saveConfig({ model: dimension === 'model', effort: dimension === 'effort' });
+    const high = { type: 'configuration_update', reasoning: { effort: 'high' } };
+    const user = { type: 'message', role: 'user', content: 'Implement the fixture.' };
+    const request = { ...f.request, input: [high, user] };
+    const one = await f.policy.externalRequest('root', request, new AbortController().signal, 'codex-tui');
+    if (dimension === 'model') expect(one.request).toEqual({ ...request, model: 'gpt-6-luna' });
+    else expect(one.request).toEqual({ ...request, input: [high, { ...high, reasoning: { effort: 'low' } }, user] });
+    expect(f.fetchImpl).toHaveBeenCalledOnce();
+    f.rpc.close();
+  });
+  it.each(['exec', 'persistent', 'omitted', 'unknown', 'incremental', 'disabled', 'unsupported-source'] as const)('retains %s native calls without a Jev request', async mode => {
+    const f = await nativeBillingFixture();
+    const high = { type: 'configuration_update', reasoning: { effort: 'high' } };
+    const request = { ...f.request, input: [high, ...f.request.input],
+      ...(mode === 'unknown' ? { input: [{ ...high, text: {} }, ...f.request.input] } : {}),
+      ...(mode === 'incremental' ? { previous_response_id: 'previous' } : {}),
+      ...(mode === 'omitted' ? { model: 'gpt-6.3-astra', reasoning: {}, input: f.request.input } : {}) };
+    if (mode === 'disabled') saveConfig({ enabled: false });
+    if (mode === 'persistent') f.policy.sessions.get('root')!.settings['effort'] = 'persistent';
+    if (mode === 'unsupported-source') f.policy.catalog[0]!['supportsReasoningEffortUpdates'] = false;
+    expect((await f.policy.externalRequest('root', request, new AbortController().signal, mode === 'exec' ? 'codex_exec' : 'codex-tui')).request).toEqual(request);
+    expect(f.fetchImpl).not.toHaveBeenCalled();
+    f.rpc.close();
+  });
+  it.each(['camel', 'snake', 'prior', 'top'] as const)('keeps an unsupported update target native (%s)', async problem => {
+    const f = await nativeBillingFixture(), model = f.policy.catalog[1]!;
+    if (problem === 'camel') model['supportsReasoningEffortUpdates'] = false;
+    if (problem === 'snake') model['supports_reasoning_effort_updates'] = false;
+    const high = { type: 'configuration_update', reasoning: { effort: 'high' } };
+    const request = { ...f.request, ...(problem === 'top' ? { reasoning: { effort: 'xhigh' } } : {}),
+      input: [...(problem === 'prior' ? [{ ...high, reasoning: { effort: 'xhigh' } }] : []), high, ...f.request.input] };
+    expect((await f.policy.externalRequest('root', request, new AbortController().signal)).request).toBe(request);
+    f.rpc.close();
+  });
+  it('does not apply a late update decision across a compaction boundary', async () => {
+    let release!: () => void;
+    const f = await nativeBillingFixture(new Promise<void>(resolve => { release = resolve; }));
+    const request = { ...f.request, input: [{ type: 'configuration_update', reasoning: { effort: 'high' } }, ...f.request.input] };
+    const pending = f.policy.externalRequest('root', request, new AbortController().signal);
+    await vi.waitFor(() => expect(f.fetchImpl).toHaveBeenCalledOnce());
+    await f.policy.externalHook({ hook_event_name: 'PostCompact', session_id: 'root' });
+    release(); expect((await pending).request).toBe(request);
+    expect(f.policy.sessions.get('root')?.route).toBeUndefined();
+    f.rpc.close();
+  });
+  it('updates only effort on a worker continuation with encrypted reasoning', async () => {
+    const f = await ownedFixture();
+    const request = { ...f.next, input: [{ type: 'configuration_update', reasoning: { effort: 'high' } }, f.next.input[0],
+      { type: 'reasoning', encrypted_content: 'opaque' }, ...f.next.input.slice(1)] };
+    const selected = await f.policy.externalRequest(f.child.id, request, f.signal.signal);
+    expect(selected.request).toEqual({ ...request, input: [...request.input, { type: 'configuration_update', reasoning: { effort: 'low' } }] });
+    expect(f.fetchImpl).toHaveBeenCalledOnce();
+    expect(JSON.stringify(f.sent)).not.toContain('opaque');
+    f.rpc.close();
+  });
+  it('routes default Codex update history at the HTTP boundary and binds the original step (#433)', async () => {
+    const f = await nativeBillingFixture();
+    const root = mkdtempSync(join(tmpdir(), 'native-update-')), trace = join(root, 'trace');
+    const forwarded: Obj[] = [];
+    const upstream = createServer(async (req, res) => {
+      let raw = ''; for await (const chunk of req) raw += String(chunk);
+      const body = JSON.parse(raw); forwarded.push(body);
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ id: 'reply', model: body.model, reasoning: body.reasoning, status: 'completed', output: [],
+        usage: { input_tokens: 42, input_tokens_details: { cached_tokens: 0 }, output_tokens: 3 } }));
+    });
+    await new Promise<void>(r => upstream.listen(0, '127.0.0.1', r));
+    writeFileSync(join(root, 'codex'), `#!${process.execPath}\nimport{createInterface}from'node:readline';createInterface({input:process.stdin}).on('line',l=>{const m=JSON.parse(l);if(m.id!==undefined)process.stdout.write(JSON.stringify({id:m.id,result:m.method==='model/list'?{data:[],nextCursor:null}:{}})+'\\n')});\n`, { mode: 0o755 });
+    const gateway = await startCodexSession({ cwd: root, fetchImpl: f.fetchImpl as typeof fetch, connection: { token: 'g'.repeat(64), port: 0 }, env: {
+      HOME: root, PATH: root, TYPESAFE_API_KEY: 'fixture-key', JEV_CODEX_CONFIG: config, JEV_CODEX_TRACE_DIR: trace, JEV_GATE_STATE_DIR: join(root, 'state'), JEV_CODEX_UPSTREAM: `http://127.0.0.1:${(upstream.address() as { port: number }).port}`,
+    } });
+    try {
+      gateway.policy.catalog = f.policy.catalog; gateway.policy.catalogComplete = true;
+      await gateway.policy.externalHook({ hook_event_name: 'SessionStart', session_id: 'root', cwd: root, model: f.request.model });
+      await gateway.policy.externalHook({ hook_event_name: 'UserPromptSubmit', session_id: 'root', turn_id: 'p', prompt: 'Implement the fixture.' });
+      const high = { type: 'configuration_update', reasoning: { effort: 'high' } };
+      const low = { type: 'configuration_update', reasoning: { effort: 'low' } };
+      const user = { type: 'message', role: 'user', content: 'Implement the fixture.' };
+      const native = { ...f.request, input: [high, user] };
+      for (let retry = 0; retry < 2; retry++) {
+        const response = await fetch(gateway.url.replace('ws:', 'http:') + '/responses', { method: 'POST', headers: { 'x-jev-gate-session': gateway.token, 'session-id': 'root', originator: 'codex-tui' }, body: JSON.stringify(native) });
+        expect(response.status).toBe(200); await response.text();
+      }
+      const expected = { ...native, model: 'gpt-6-luna', input: [high, low, user] };
+      expect(forwarded).toEqual([expected, expected]);
+      expect(f.fetchImpl).toHaveBeenCalledOnce();
+      const rows = readdirSync(trace).map(name => JSON.parse(readFileSync(join(trace, name), 'utf8')));
+      const requests = rows.filter(r => r.phase === 'codex_model_request');
+      expect(requests).toHaveLength(2);
+      for (const row of requests) {
+        expect(row).toMatchObject({ index: 0, request_level_effort: 'high', requested_update_effort: 'high', submitted_update_effort: 'low', submitted_effort: 'low', effective_effort: 'unknown' });
+        expect(rows).toContainEqual(expect.objectContaining({ phase: 'codex_route_applied', request_id: row.request_id, applied: true, effort_resolution: 'configuration_update' }));
+        expect(rows).toContainEqual(expect.objectContaining({ phase: 'codex_router_response', request_id: row.request_id, response_level_effort: 'high', observed_effort: 'unknown', effective_effort: 'unknown', provider_input_tokens: 42, usage: expect.objectContaining({ input: null, read: 0, write: null, output: 3, coverage: 'partial' }) }));
+      }
+    } finally { f.rpc.close(); await gateway.close(); upstream.closeAllConnections(); await new Promise<void>(r => upstream.close(() => r())); rmSync(root, { recursive: true, force: true }); }
+  });
   it('preserves native effort update positions and does not treat the reported top-level effort as effective', async () => {
     const f = await fixture(true, 'fixture-B', 'max');
     const request = { ...f.request, input: [{ type: 'configuration_update', reasoning: { effort: 'low' } }, ...f.request.input] };
@@ -674,6 +772,22 @@ describe('original Codex root execution boundaries', () => {
     if (source === 'settings') f.policy.sessions.get('root')!.settings['effort'] = 'persistent';
     const request = source === 'request' ? {...f.request,reasoning:{...f.request.reasoning,effort:'persistent'}} : f.request;
     for (let i=0;i<2;i++) expect((await f.policy.externalRequest('root',request,new AbortController().signal,'codex-tui')).request).toEqual(request);
+    expect(f.fetchImpl).not.toHaveBeenCalled();
+    f.rpc.close();
+  });
+  it('preserves the disabled wire effort of a native Persistent session on the root and follow-up requests', async () => {
+    const f = await nativeBillingFixture();
+    const model = 'gpt-6.3-astra';
+    f.policy.catalog.push({ model, description: 'Frontier model for challenging coding tasks.',
+      supportedReasoningEfforts: ['low', 'high', 'persistent'].map(reasoningEffort => ({ reasoningEffort })) });
+    const request = { ...f.request, model, reasoning: { effort: 'disabled' } };
+    const next = { ...request, input: [...request.input,
+      { type: 'message', role: 'assistant', phase: 'commentary', content: 'Next, verify the resulting files.' },
+      { type: 'function_call', name: 'exec_command', call_id: 'test', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'test', output: 'ok' }] };
+    for (const input of [request, request, next]) {
+      expect((await f.policy.externalRequest('root', input, new AbortController().signal, 'codex-tui')).request).toEqual(input);
+    }
     expect(f.fetchImpl).not.toHaveBeenCalled();
     f.rpc.close();
   });

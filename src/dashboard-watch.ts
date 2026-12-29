@@ -5,6 +5,10 @@ import { basename, dirname, relative } from 'node:path';
  * from its nearest existing parent; no polling of every descendant is needed while a host has not recorded yet. */
 export const watchDashboardPath = (path: string, directory: boolean, changed: (name?: string) => void, reconciled: () => void = changed) => {
   let watchers: FSWatcher[] = [], binding = '', stamp = '', knownIdentity = '', closed = false, named = false;
+  let retryAt = 0;
+  // Losing an OS watcher (e.g. EMFILE) doesn't mean the data changed. Metadata checks
+  // continue during backoff, including for paths that didn't exist at registration.
+  const unavailable = () => { binding = ''; retryAt = Date.now() + 30_000; };
   const sync = (notify = true): void => {
     if (closed) return;
     let identity = '', nextStamp = '';
@@ -23,14 +27,14 @@ export const watchDashboardPath = (path: string, directory: boolean, changed: (n
       const next = dirname(parent); if (next === parent) break; parent = next;
     }
     const key = `${parent}|${identity}`;
-    if (key !== binding) {
+    if (key !== binding && Date.now() >= retryAt) {
       for (const watcher of watchers) watcher.close(); watchers = []; binding = key;
       const add = (dir: string, callback: (name?: string) => void): void => {
         try {
           const watcher = watch(dir, (_event, name) => callback(name?.toString()));
-          watcher.on('error', () => { watcher.close(); binding = ''; changed(); });
+          watcher.on('error', () => { watcher.close(); if (!closed && watchers.includes(watcher)) unavailable(); });
           watchers.push(watcher);
-        } catch { binding = ''; /* The bounded reconciliation retries an unavailable OS watcher. */ }
+        } catch { unavailable(); }
       };
       const child = relative(parent, path).split(/[\\/]/)[0] || basename(path);
       add(parent, name => { if (name === undefined || name === child) { sync(false); changed(); } });

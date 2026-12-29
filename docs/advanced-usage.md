@@ -142,6 +142,8 @@ node dist/cli.js doctor
 
 `npm run pack` writes `dist-pack/jev-gate-<version>.zip` for the integrated plugin. `--profile router` writes the single-part archive used for development. The bench is not part of that. `npm run release:check` rebuilds the integrated archive and compares it with the pin; it fails on a released version whose bytes changed, which is the point of the check. Do not publish from a documentation edit.
 
+Releases normally use a `vX.Y.Z` tag on a commit already on main. The repository owner can also request the same release explicitly by merging with the exact commit subject `release: publish vX.Y.Z`. Only a push to main by the owner can use this path. CI must pass first. The release job checks that the subject matches the package version and that main still points to that commit before creating the tag. A tag is never moved. Both paths check the pinned package, upload both archives and download them again for verification.
+
 Load the checkout with `claude --plugin-dir .` after the build. It performs the same automatic initialization as the installed archive; start a fresh host after a first-start notice.
 
 ## Recorded runs
