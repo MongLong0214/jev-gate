@@ -23,6 +23,23 @@ describe('native Responses observation without required Content-Type', () => {
     const completed = await observe(Buffer.from(event(ending)), undefined, true);
     expect(completed).toHaveBeenCalledExactlyOnceWith(response);
   });
+  it.each(['completed', 'failed', 'incomplete', 'queued', 'malformed', 'truncated', 'oversized'])('observes JSON %s only at a complete, bounded terminal body', async status => {
+    const input = new PassThrough() as unknown as IncomingMessage;
+    input.headers = { 'content-type': 'application/json; charset=utf-8' };
+    input.complete = status !== 'truncated';
+    const value = { ...response, status: ['oversized', 'truncated'].includes(status) ? 'completed' : status };
+    const bytes = Buffer.from(status === 'malformed' ? '{' : JSON.stringify(value, null, 2) + (status === 'oversized' ? ' '.repeat(4 * 1024 * 1024) : ''));
+    const native: Buffer[] = []; input.on('data', chunk => native.push(Buffer.from(chunk)));
+    const completed = vi.fn(), failed = vi.fn();
+    await new Promise<void>(resolve => {
+      observeResponseStream(input, completed, failed, () => resolve());
+      (input as unknown as PassThrough).write(bytes.subarray(0, 10));
+      (input as unknown as PassThrough).end(bytes.subarray(10));
+    });
+    expect(Buffer.concat(native).equals(bytes)).toBe(true);
+    expect(completed.mock.calls).toEqual(status === 'completed' ? [[value]] : []);
+    expect(failed.mock.calls).toEqual(['failed', 'incomplete'].includes(status) ? [[value]] : []);
+  });
   it.each(['gzip', 'deflate', 'br', 'zstd'])('decodes %s only for observation', async encoding => {
     const compress = encoding === 'gzip' ? zlib.gzipSync : encoding === 'deflate' ? zlib.deflateSync : encoding === 'br' ? zlib.brotliCompressSync
       : (zlib as unknown as { zstdCompressSync?: (bytes: Buffer) => Buffer }).zstdCompressSync;

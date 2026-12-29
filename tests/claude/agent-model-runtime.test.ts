@@ -29,8 +29,8 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('installed Claude Gate B 
     { scope: 'worker', selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'max' },
     { scope: 'worker', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'medium' },
     // `actual` is the role Jev picks; `cost` is the switch cost guard's call on it, and a held switch runs on Opus. A
-    // session's first turn has no observed prefix, so its downgrade is held; a later move over this tiny prefix repays its
-    // cache write within the two requests a switch is held to serve (`STRETCH_FEWEST`), at the fixture's 200-token output.
+    // session's first turn has no observed prefix. The next considers zero to 200 output tokens, so a cold Sonnet
+    // switch cannot count on saving output to pay for the cache write. Haiku can still switch on this prefix.
     { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'high', cost: 'cost_unknown_hold' },
     { scope: 'root', selected: 'claude-haiku-5-5', actual: 'claude-haiku-5-5', effort: 'medium', cost: 'cost_unknown_hold' },
     { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'high', probability: .7, cost: 'cost_unknown_hold' },
@@ -38,7 +38,7 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('installed Claude Gate B 
     { scope: 'root', selected: 'claude-haiku-4-5-20251001', actual: 'claude-opus-5-5', effort: 'high', cost: 'not_checked' },
     { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', sequence: [
       { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', cost: 'cost_unknown_hold' },
-      { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', cost: 'cost_allows' },
+      { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', cost: 'cost_hold' },
       { selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'max', cost: 'not_checked' },
     ] },
     { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'medium', sequence: [
@@ -57,7 +57,7 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('installed Claude Gate B 
     ] },
     { scope: 'root', selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'low', sequence: [
       { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'low', cost: 'cost_unknown_hold' },
-      { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'low', cost: 'cost_allows' },
+      { selected: 'claude-sonnet-5-5', actual: 'claude-sonnet-5-5', effort: 'low', cost: 'cost_hold' },
       { selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'medium', cost: 'not_checked' },
       { selected: 'claude-opus-5-5', actual: 'claude-opus-5-5', effort: 'xhigh', cost: 'not_checked' },
     ] },
@@ -197,6 +197,13 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('installed Claude Gate B 
         const router = traces.filter(r => r.phase === 'mod_router');
         expect(router.filter(r => r.event === 'root'), diagnostic).toHaveLength(scenario.sequence?.length ?? 1);
         expect(router.filter(r => r.event === 'root').sort((a, b) => a.written_at.localeCompare(b.written_at)).map(r => r.cost_reason), diagnostic).toEqual((scenario.sequence ?? [scenario]).map(s => s.cost));
+        for (const row of router.filter(r => r.event === 'root' && r.cost_reason === 'cost_hold')) {
+          expect(row.proposed_patch.model, diagnostic).toBe('claude-sonnet-5-5');
+          expect(row.patch.model, diagnostic).toBeUndefined();
+          expect(row.cost.inputs.outputRange, diagnostic).toEqual([0, 200]);
+          expect(row.cost.deltaUsd[0], diagnostic).toBeLessThan(0);
+          expect(row.cost.deltaUsd[1], diagnostic).toBeGreaterThan(0);
+        }
         expect(router.filter(r => r.event === 'root_result').length, diagnostic).toBe(scenario.sequence ? scenario.sequence.length * 2 : 2);
         expect(new Set(router.filter(r => r.event === 'root').map(r => r.turn)).size, diagnostic).toBe(scenario.sequence?.length ?? 1);
         expect(new Set(router.map(r => r.session_id)).size, diagnostic).toBe(1);

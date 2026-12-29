@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { simpleUpdate } from './effort-update.js';
 import { obj, type Obj } from './source.js';
 
 const text = (v: unknown): string | null => typeof v === 'string' ? v : Array.isArray(v) && v.every(p => ['input_text', 'output_text'].includes(String(obj(p)?.['type'])) && typeof obj(p)?.['text'] === 'string') ? v.map(p => obj(p)!['text']).join('\n') : null;
@@ -12,6 +13,7 @@ export const wireSource = (input: unknown, task: string, prompt: string): { item
     // Native serialization changes message ids, content types and phase fields between responses.
     // Bind the prefix to the source facts, not those transport details or injected developer messages.
     const identify = (facts: unknown): string => `wire-${items.length}-${createHash('sha256').update(JSON.stringify(facts)).digest('hex').slice(0, 20)}`;
+    if (simpleUpdate(item)) continue;
     if (item['type'] === 'additional_tools' && item['role'] === 'developer') continue;
     if (item['type'] === 'message') {
       const body = text(item['content']); if (body === null) return { items: [], complete: false };

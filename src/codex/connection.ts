@@ -191,6 +191,16 @@ export const ensureConnection = async (root: string, env: Env, signal?: AbortSig
   } catch { return false; }
 };
 
+// A container's PID 1 need not reap detached helpers. kill(pid, 0) still succeeds for
+// a zombie, even though it can never serve again. On unknown state keep the lock.
+const helperStillRunning = (pid: number): boolean => {
+  try { process.kill(pid, 0); }
+  catch (error) { return (error as NodeJS.ErrnoException).code !== 'ESRCH'; }
+  if (process.platform !== 'linux') return true;
+  try { return !/^State:\s+Z\b/m.test(readFileSync(`/proc/${pid}/status`, 'utf8')); }
+  catch { return true; }
+};
+
 /** One local helper per Codex home; active MCP clients restart it if it exits. It owns no UI or model harness. */
 export const serveConnection = async (root: string, env: Env): Promise<void> => {
   env = withApiKey(env);
@@ -202,7 +212,7 @@ export const serveConnection = async (root: string, env: Env): Promise<void> => 
       let pid = 0;
       try { const fd = openSync(join(lock, 'pid'), constants.O_RDONLY | constants.O_NOFOLLOW); try { const raw = readFileSync(fd, 'utf8'); if (raw.length < 20) pid = Number(raw); } finally { closeSync(fd); } }
       catch { if (Date.now() - stat.mtimeMs < 5000) return; }
-      if (Number.isSafeInteger(pid) && pid > 0) { try { process.kill(pid, 0); return; } catch (e) { if ((e as NodeJS.ErrnoException).code !== 'ESRCH') return; } }
+      if (Number.isSafeInteger(pid) && pid > 0) { if (helperStillRunning(pid)) return; }
       else if (Date.now() - stat.mtimeMs < 5000) return;
       rmSync(lock, { recursive: true }); mkdirSync(lock, { mode: 0o700 });
     } catch { return; }

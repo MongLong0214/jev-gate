@@ -66,7 +66,7 @@ export const codexDoctor = async (root: string, env: NodeJS.ProcessEnv, cwd: str
     if (!issue) { try { say('info', `recorded files: ${readdirSync(path).filter(f => f.endsWith('.json')).length} (file count is not proof of policy execution)`); } catch { say('info', 'recorded files: unknown; trace directory is not present or readable yet'); } }
   } catch { check(false, 'trace: set an absolute JEV_CODEX_TRACE_DIR'); }
   diagnosis.group('configuration');
-  say('info', `hooks: ${env['JEV_CODEX_ENABLED'] === '0' ? 'disabled by JEV_CODEX_ENABLED=0' : 'enabled by configuration; use /hooks in Codex to review trust and execution'}`);
+  say('info', `hooks: ${env['JEV_CODEX_ENABLED'] === '0' ? 'disabled by JEV_CODEX_ENABLED=0' : 'allowed by Jev configuration; native plugin enablement and trust are separate'}`);
   try {
     const policy = loadCodexPolicy(env);
     const configPath = resolveCodexConfigPath(env);
@@ -102,6 +102,24 @@ export const codexDoctor = async (root: string, env: NodeJS.ProcessEnv, cwd: str
   const update = versionDiagnostic(root, 'codex', release); say(update.level, update.message);
   const inventory = await codexModelInventory(env, cwd);
   diagnosis.group('host');
+  if (inventory.managedPreferencesFailed) say('fail', 'Codex App Server could not synchronize managed preferences. Native model discovery failed.',
+    'Check Codex startup and managed settings in the same environment. Retry doctor once Codex can start a thread.');
+  if (inventory.persistentDefault) say('info', 'Codex defaults to persistent mode. The Router keeps the native model and effort. Use an interactive session with an ordinary effort level such as high to allow routing.');
+  // Restrict the CLI fallback to our local marketplace so doctor does not request the remote catalog.
+  let installations = inventory.installations;
+  if (!installations) try {
+    const listed = spawnSync('codex', ['plugin', 'list', '--marketplace', 'jev-gate-codex', '--json'], { env, cwd, encoding: 'utf8', timeout: 3000, maxBuffer: 2 * 1024 * 1024 });
+    const result: unknown = listed.status === 0 ? JSON.parse(listed.stdout) : null;
+    if (obj(result) && Array.isArray(result['installed'])) installations = result['installed'].filter(p =>
+      obj(p) && p['name'] === 'jev-gate' && p['installed'] === true && typeof p['enabled'] === 'boolean').map(p => p['enabled']);
+  } catch { /* Older CLIs may not provide a JSON inventory. Keep the native hook check independent. */ }
+  if (installations?.length) {
+    const enabled = installations.filter(Boolean).length;
+    if (!enabled) say('fail', 'Jev Gate is installed but disabled in Codex. Automatic routing cannot start.',
+      'Enable Jev Gate in /plugins, review /hooks and start a new host.');
+    else if (enabled > 1) say('fail', 'Multiple Jev Gate installations are enabled. Automatic connection requires exactly one.', 'Keep one Jev Gate enabled in /plugins.');
+    else say('ok', 'Jev Gate is enabled in Codex');
+  }
   // Codex stops running a plugin's hooks when their content changes, which every plugin update does, until /hooks approves them again.
   const installed = (inventory.hooks ?? []).filter(h => obj(h) && h['source'] === 'plugin' && String(h['pluginId']).startsWith('jev-gate@') && h['enabled'] === true);
   const pending = installed.filter(h => !['trusted', 'managed'].includes(String(h['trustStatus'])));

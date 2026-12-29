@@ -336,6 +336,46 @@ export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
     // Submission counts include effort-only and child patches; cost is the same priced root estimate as doctor's line.
     const claudeApplied = router('prepared').filter(r => r['routed'] === true).length;
     const codexApplied = phase('codex_route_applied').filter(r => r['applied'] === true);
+    if (codexSteps.size || codexJev.size || phase('codex_router_skipped').length) {
+      // A decision can cover multiple sends. Count each provider request and each Jev call once,
+      // on its own identity. A cache read is already included in OpenAI input_tokens.
+      let counted = 0, provider = 0, reads = 0, readKnown = 0, calls = 0, routerTokens = 0;
+      for (const rows of codexSteps.values()) {
+        const requests = rows.filter(r => r['phase'] === 'codex_model_request');
+        const responses = rows.filter(r => r['phase'] === 'codex_router_response');
+        if (requests.length !== 1 || responses.length !== 1 || !str(requests[0]!['request_id']) ||
+            !str(responses[0]!['request_id']) || rows.some(r => r['phase'] === 'codex_model_failure')) continue;
+        const response = responses[0]!, usage = sub(response, 'usage');
+        const fresh = tokenCount(usage['input']), read = tokenCount(usage['read']), write = tokenCount(usage['write']);
+        const parts = fresh !== null && read !== null && write !== null ? tokenCount(fresh + read + write) : null;
+        const total = response['provider_input_tokens'] === undefined ? parts : tokenCount(response['provider_input_tokens']);
+        const output = tokenCount(usage['output']);
+        if (usage['coverage'] === 'invalid' || total === null || output === null || (parts !== null && total !== parts) ||
+            (read ?? 0) + (write ?? 0) > total || !Number.isSafeInteger(provider + total + output)) continue;
+        provider += total + output; counted++;
+        if (read !== null) { reads += read; readKnown++; }
+      }
+      for (const rows of codexJev.values()) {
+        const results = rows.filter(r => r['phase'] === 'codex_router_result');
+        if (results.length !== 1 || !str(results[0]!['request_id']) || rows.filter(r => r['phase'] === 'codex_router_intent').length > 1) continue;
+        const usage = sub(sub(results[0]!, 'jev'), 'usage');
+        const sent = tokenCount(usage['input_tokens']), received = tokenCount(usage['output_tokens']);
+        if (sent === null || received === null || !Number.isSafeInteger(routerTokens + sent + received)) continue;
+        routerTokens += sent + received; calls++;
+      }
+      const skipped = phase('codex_router_skipped');
+      const reasons = ['pinned', 'disabled', 'router_disabled', 'key_missing', 'no_alternative', 'configuration_update_native_history',
+        'configuration_update_unsupported_target', 'configuration_update_replay_unavailable'];
+      const summary = reasons.map(reason => [reason, skipped.filter(r => r['reason'] === reason).length] as const)
+        .filter(([, n]) => n > 0).map(([reason, n]) => `${reason} ${n}`).join(', ');
+      const updates = codexApplied.filter(r => r['effort_resolution'] === 'configuration_update').length;
+      say(phase('codex_route_applied').some(r => r['applied'] === false) ? 'warn' : codexApplied.length ? 'ok' : 'info',
+        `codex_routing: ${phase('codex_router_result').length} Jev results, ${codexApplied.length} applied submissions (${updates} with effort history), ${skipped.length} skips${summary ? ' (' + summary + ')' : ''}. Server effort unverified.`,
+        'Check the selected and submitted model and effort on the same request in the trace.');
+      say(counted < codexSteps.size || calls < codexJev.size ? 'warn' : 'info',
+        `codex_tokens: provider ${counted ? provider : 'unknown'} (${counted}/${codexSteps.size} requests, includes ${readKnown ? reads : 'unknown'} cache reads on ${readKnown} requests), Router Jev ${calls ? routerTokens : 'unknown'} (${calls}/${codexJev.size} calls). Observed tokens only. Savings require matched OFF/ON runs.`,
+        'Resolve missing, duplicate or failed requests before comparing totals. Include separate Gate and Compact usage when enabled.');
+    }
     const net = saved - rewrite - jev, unknown = unknownUsage > 0 || unknownEvidence.size > 0 || unknownJev > 0;
     say(unknown ? 'warn' : !switched ? sessions.size ? 'ok' : 'info' : net < 0 ? 'fail' : 'ok',
       (unknown ? `router_cost: unknown/untracked -- ${unknownUsage} requests with incomplete usage; ${incomplete.size} sessions excluded from savings and losses; ${unknownEvidence.size} sessions missing TTL, price or prefix evidence; ${unknownJev} Jev calls without recorded cost` : !switched ? `router_cost: no routed root model switch among ${router('root_result').length} root requests; Jev cost $${jev.toFixed(4)}` : `router_cost: ${switched} routed root requests off their turn's baseline model over ${switches} switches; net ${usd(net)} at observed TTL write prices, actual prefix growth, minus Jev $${jev.toFixed(4)} (${rate(net, spend)} of root spend $${spend.toFixed(2)}); list-price estimate, not A/B`) + (codexSteps.size ? `; ${codexSteps.size} Codex provider requests tracked, Jev cost $${codexJevCost.toFixed(4)}; Codex switching savings not estimated` : ''),

@@ -25,10 +25,10 @@ import { codexCallerWorkspace } from './workspace.js';
 import { writesInto } from './write-scope.js';
 import { selectRecentPrompts } from '../recent-prompts.js';
 import { wireSource } from './wire.js';
-import { normalizeUsage, usageCost, ModelCache } from '../cost.js';
+import { normalizeUsage, tokenCount, usageCost, ModelCache } from '../cost.js';
 import { providerPrice, providerContextLimit } from '../provider-prices.js';
 import { workerStepContext, rootStepContext, requestStepKey } from './worker-step.js';
-import { requestedUpdateEffort } from './effort-update.js';
+import { acceptsHistory, replayEffort, requestedUpdateEffort, routableUpdate } from './effort-update.js';
 import { cacheDiagnostics, requestChange, requestShape, type RequestShape } from './cache-reuse.js';
 import { compactScope, newCompactState, prepareCodexCompact, type CompactReceipt, type CompactState } from './compact.js';
 import { observedDelegationPrices } from '../delegation-prices.js';
@@ -36,7 +36,7 @@ import { normalizeCatalog, codexTargetAllowed, generalCodexModel, hostControlled
 import { applyEffort, type PairPatch } from '../../mods/router/hooks/selection.js';
 import type { RoutingCache } from '../../mods/router/hooks/context.js';
 
-export interface CodexSubmission { prompt: string | null; model: string; effort: string | null; requestId: string; epoch: string; index: number | null; scope: 'root' | 'child'; parent: string | null; defaultCachePolicy: boolean; billing: CodexBilling; cacheInput?: RequestShape }
+export interface CodexSubmission { prompt: string | null; model: string; effort: string | null; requestId: string; epoch: string; index: number | null; scope: 'root' | 'child'; parent: string | null; defaultCachePolicy: boolean; billing: CodexBilling; cacheInput?: RequestShape; updatePresent?: boolean }
 export interface CodexRequestFailure { stage: 'connect' | 'stream' | 'http' | 'sse' | 'eof'; elapsed_ms: number; status?: number }
 interface WorkerDispatch {
   parent: Session; prompt: string; tool: string; input: Obj; signal: AbortSignal;
@@ -87,7 +87,8 @@ const contextOf = (result: { stdout: string | null }): string => {
   return String(obj(obj(JSON.parse(result.stdout))?.['hookSpecificOutput'])?.['additionalContext'] ?? '');
 };
 /** A person's Persistent mode (GPT-6.3 Astra) fixes the model and omits the effort: a routed value would end it, so both stay native. */
-const persistentMode = (session: Session, effort: unknown): boolean => effort === 'persistent' || session.settings['effort'] === 'persistent';
+const persistentMode = (session: Session, effort: unknown, model: string): boolean =>
+  effort === 'persistent' || session.settings['effort'] === 'persistent' || model === 'gpt-6.3-astra' && effort == null;
 const deny = (reason: string): Obj => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 const safeGitEnv = (env: Env): Env => Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('GIT_')));
 // Fixed text per closed category: the original exception can carry paths, prompts or host payloads.
@@ -268,15 +269,44 @@ export class CodexPolicy {
   /** The original contract is judged once; observable tool continuations may get their own bounded decision. */
   async externalRequest(id: string, request: Obj, signal: AbortSignal, originator?: unknown, billing: CodexBilling = 'unknown'): Promise<{ request: Obj; preRouted?: boolean }> {
     const session = this.sessions.get(id);
-    if (requestedUpdateEffort(request).present) {
-      this.trace?.write('codex_router_skipped', { host: 'codex', session_id: id, prompt_id: session?.prompt ?? null, reason: 'configuration_update_native_history', known_not_sent: true, effective_effort: 'unknown' });
-      return { request }; // Preserve opaque native updates, their positions and top-level values.
+    const update = requestedUpdateEffort(request);
+    if (!update.present) return this.selectRequest(id, request, signal, originator, billing);
+    const preserve = (reason: string, before: boolean) => {
+      this.trace?.write('codex_router_skipped', { host: 'codex', session_id: id, prompt_id: session?.prompt ?? null, reason, known_not_sent: before, effective_effort: 'unknown' });
+      return { request };
+    };
+    if (!update.effort || !routableUpdate(request)) return preserve('configuration_update_native_history', true);
+    // An update by itself on an already judged step is an explicit host change, not fresh work.
+    if (session && Array.isArray(request['input']) && obj(request['input'].at(-1))?.['type'] === 'configuration_update') {
+      const prior = { ...request, input: request['input'].slice(0, -1) };
+      const key = createHash('sha256').update(JSON.stringify([session.epoch, requestStepKey(prior)])).digest('hex');
+      if ((session.role ? session.stepRoutes : session.rootRoutes)?.has(key)) return preserve('configuration_update_native_history', true);
     }
+    // Evaluate against the last native update. Never change the original request-level effort.
+    const epoch = session?.epoch;
+    const effective = { ...request, reasoning: { ...obj(request['reasoning']), effort: update.effort } };
+    const selected = await this.selectRequest(id, effective, signal, originator, billing);
+    if (!session || !session.external && !session.dispatch) return { ...selected, request };
+    if (signal.aborted || session.controller?.signal.aborted || session.dispatch?.signal.aborted || session.dispatch?.ended ||
+        this.sessions.get(id) !== session || session.epoch !== epoch || !session.prompt || !session.task && !session.dispatch ||
+        session.external && !this.hooked.has(id) || originator === 'codex_exec' ||
+        persistentMode(session, update.effort, String(request['model'])) || this.env['JEV_CODEX_ENABLED'] === '0' ||
+        !runtimeCodexPolicy(this.env, this.catalog).router.enabled) return { request };
+    const model = selected.request['model'], target = obj(selected.request['reasoning'])?.['effort'];
+    const candidate = this.catalog.find(m => m.model === model);
+    if (!candidate || !acceptsHistory(candidate, request) ||
+        !candidate.supportedReasoningEfforts.some(e => e.reasoningEffort === target)) return preserve('configuration_update_unsupported_target', false);
+    const replay = replayEffort(stateRoot(this.env), id, request, target, candidate);
+    if (!replay) return preserve('configuration_update_replay_unavailable', false);
+    return { request: model === request['model'] ? replay : { ...replay, model } };
+  }
+  private async selectRequest(id: string, request: Obj, signal: AbortSignal, originator: unknown, billing: CodexBilling): Promise<{ request: Obj; preRouted?: boolean }> {
+    const session = this.sessions.get(id);
     if (session?.role && session.dispatch) return this.workerRequest(session, request, signal, billing);
     // App Server has already applied this route in turn/start. A wire delta cannot prove it.
     if (session && !session.external && !session.role) return { request, preRouted: this.managedExecution(session, request, signal) };
     if (!session?.external || !session.prompt || !session.task || !this.hooked.has(id)) return { request };
-    const requestPrompt = session.prompt;
+    const requestPrompt = session.prompt, requestEpoch = session.epoch;
     session.requestKind = 'root_response';
     const requestController = session.controller;
     const source = wireSource(request['input'], session.task, requestPrompt);
@@ -304,7 +334,7 @@ export class CodexPolicy {
       const task = session.task; const previousReply = session.previousReply; const baseline = { ...session.baseline };
       // #282: no request field tells `-m`/`-c model_reasoning_effort` from configuration defaults, so a scripted
       // `codex exec` caller (Codex's own originator header) keeps both. An interactive `--model` stays a baseline.
-      const pinned = originator === 'codex_exec' || persistentMode(session, effort);
+      const pinned = originator === 'codex_exec' || persistentMode(session, effort, model);
       const pending = (async () => {
         await this.waitCatalog(deadline);
         const epoch = this.catalogEpoch;
@@ -322,12 +352,13 @@ export class CodexPolicy {
           config: { ...config, router: { ...config.router, timeoutMs: remaining } }, env: this.env,
           ...(this.trace ? { trace: this.trace } : {}), signal: requestController ? AbortSignal.any([signal, requestController.signal]) : signal,
           ...(this.fetchImpl ? { fetchImpl: this.fetchImpl } : {}) });
-        if (!signal.aborted && !requestController?.signal.aborted && session.prompt === prompt && this.catalogEpoch === epoch) { session.route = patch; session.routed = prompt; }
+        if (!signal.aborted && !requestController?.signal.aborted && session.prompt === prompt && session.epoch === requestEpoch && this.sessions.get(id) === session && this.catalogEpoch === epoch) { session.route = patch; session.routed = prompt; }
       })().finally(() => { if (session.routePending === pending) delete session.routePending; });
       session.routePending = pending;
     }
     if (session.routePending) await session.routePending;
     if (signal.aborted || requestController?.signal.aborted || session.prompt !== requestPrompt) throw new Error('interrupted policy');
+    if (session.epoch !== requestEpoch || this.sessions.get(id) !== session) return { request };
     if (key !== session.rootInput) return this.rootContinuation(session, request, signal, originator, billing, cachePolicy);
     const current = runtimeCodexPolicy({ ...this.env, JEV_CODEX_MODEL: model }, this.catalog);
     if (session.routeConfig !== JSON.stringify(current.router)) delete session.route;
@@ -382,7 +413,7 @@ export class CodexPolicy {
       steps.set(key, step);
       const context = !request['previous_response_id'] ? rootStepContext(request['input'], session.task!) : null;
       if (compatible && context) {
-        const owned = step, task = session.task!, pinned = originator === 'codex_exec' || persistentMode(session, effort);
+        const owned = step, task = session.task!, pinned = originator === 'codex_exec' || persistentMode(session, effort, model);
         owned.pending = (async () => {
           const catalog = this.catalog.map(m => ({ ...m, supportedReasoningEfforts: m.supportedReasoningEfforts.filter(e => !hostControlledEffort(e.reasoningEffort)) }));
           const patch = await routeCodex({ model, effort: nativeEffort, task, session: session.id, prompt,
@@ -492,7 +523,7 @@ export class CodexPolicy {
       const usage = normalizeUsage('codex', response['usage']);
       const tier = typeof response['service_tier'] === 'string' ? response['service_tier'] : null;
       this.trace?.write('codex_router_response', { host: 'codex', session_id: id, prompt_id: null, request_id: null, scope: 'unknown',
-        response_id: typeof response['id'] === 'string' ? response['id'] : null, observed_model: model, observed_effort: 'unknown', effective_effort: 'unknown',
+        provider_input_tokens: tokenCount(input), response_id: typeof response['id'] === 'string' ? response['id'] : null, observed_model: model, observed_effort: 'unknown', effective_effort: 'unknown',
         usage, cost: usageCost(usage, model && usage.write === 0 ? providerPrice('codex', model, typeof input === 'number' ? input : null, tier) : null),
         reason: 'request_identity_unknown', subscription_cost: 'unknown' });
     }
@@ -514,8 +545,11 @@ export class CodexPolicy {
       }
       this.trace?.write('codex_router_response', { host: 'codex', session_id: id, prompt_id: binding.prompt, request_id: binding.requestId, stage: 'response',
         scope: binding.scope, agent_id: binding.scope === 'child' ? id : null, parent_session_id: binding.parent, index: binding.index,
-        selected_model: binding.model, selected_effort: binding.effort, submitted_effort: binding.effort, observed_model: model, observed_effort: typeof effort === 'string' ? effort : 'unknown',
-        response_id: typeof response['id'] === 'string' ? response['id'] : null, cache_diagnostics: cacheDiagnostics(response['prompt_cache_diagnostics']), usage, cost: usageCost(usage, price), provider_reported_cost: typeof response['cost_usd'] === 'number' && Number.isFinite(response['cost_usd']) && response['cost_usd'] >= 0 ? response['cost_usd'] : null, billing: binding.billing, subscription_cost: 'unknown', service_tier: response['service_tier'] ?? null, effective_effort: 'unknown',
+        selected_model: binding.model, selected_effort: binding.effort, submitted_effort: binding.effort, observed_model: model,
+        // The response may echo the request-level value even after a history update.
+        response_level_effort: typeof effort === 'string' ? effort : null,
+        observed_effort: !binding.updatePresent && typeof effort === 'string' ? effort : 'unknown',
+        provider_input_tokens: tokenCount(input), response_id: typeof response['id'] === 'string' ? response['id'] : null, cache_diagnostics: cacheDiagnostics(response['prompt_cache_diagnostics']), usage, cost: usageCost(usage, price), provider_reported_cost: typeof response['cost_usd'] === 'number' && Number.isFinite(response['cost_usd']) && response['cost_usd'] >= 0 ? response['cost_usd'] : null, billing: binding.billing, subscription_cost: 'unknown', service_tier: response['service_tier'] ?? null, effective_effort: 'unknown',
         reason: model === null ? 'response_unconfirmed' : model !== binding.model ? 'mismatch' : 'response_model_confirmed' });
     }
     if (session?.external && binding && binding.prompt === session.prompt && binding.epoch === session.epoch && session.lastSubmitted?.requestId === binding.requestId) {
@@ -1128,20 +1162,22 @@ export class CodexPolicy {
     if (!session) return;
     // Compact may rewrite the submitted history after Router selected this inference.
     // Bind its pre-Compact identity, but always report the actual submitted model/effort.
-    const key = createHash('sha256').update(JSON.stringify([session.epoch, requestStepKey(routedInput ?? request)])).digest('hex');
+    const key = createHash('sha256').update(JSON.stringify([session.epoch, requestStepKey(transformation?.native ?? routedInput ?? request)])).digest('hex');
     const step = (session.role ? session.stepRoutes : session.rootRoutes)?.get(key);
-    const route = requestedUpdateEffort(request).present ? undefined : session.role || session.rootRoutes ? step?.patch : session.route;
+    const update = requestedUpdateEffort(request);
+    const route = update.present && (!update.effort || !routableUpdate(request)) ? undefined : session.role || session.rootRoutes ? step?.patch : session.route;
     const baseline = step ?? session.baseline;
-    const effort = obj(request['reasoning'])?.['effort'];
+    const topLevel = obj(request['reasoning'])?.['effort'];
+    const effort = update.present ? update.effort : topLevel;
     if (typeof request['model'] === 'string') session.requestModel = request['model'];
     if (typeof effort === 'string') session.requestEffort = effort; else delete session.requestEffort;
     const submitted = { prompt: session.prompt, model: String(request['model']), effort: typeof effort === 'string' ? effort : null, requestId: randomUUID(), epoch: session.epoch, index: step?.index ?? null, scope: session.role ? 'child' as const : 'root' as const, parent: session.parent ?? null,
       defaultCachePolicy: request['prompt_cache_options'] === undefined && request['prompt_cache_retention'] === undefined, billing };
     const shape = requestShape(request);
-    const binding: CodexSubmission = { ...submitted, ...(shape ? { cacheInput: shape } : {}) };
+    const binding: CodexSubmission = { ...submitted, updatePresent: update.present, ...(shape ? { cacheInput: shape } : {}) };
     session.lastSubmitted = binding;
     this.trace?.write('codex_model_request', { host: 'codex', session_id: session.id, prompt_id: session.prompt, request_id: submitted.requestId,
-      requested_update_effort: requestedUpdateEffort(request).effort, effective_effort: 'unknown', effort_cache: 'native_configuration_update_unverified',
+      request_level_effort: topLevel ?? null, requested_update_effort: update.effort, effective_effort: 'unknown', effort_cache: 'native_configuration_update_unverified',
       context_epoch: submitted.epoch,
       ...(transformation ? { input_change: { ...requestChange(transformation.native, request), execution_guidance_added: transformation.guidance,
         compact_applied: transformation.compact?.applied ?? false, compact_receipt_id: transformation.compact?.request_id ?? null } } : {}),
@@ -1157,9 +1193,9 @@ export class CodexPolicy {
     this.trace?.write('codex_route_applied', { host: 'codex', session_id: session.id, prompt_id: session.prompt, stage: 'submitted',
       request_id: submitted.requestId, scope: session.role ? 'child' : 'root', agent_id: session.role ? session.id : null, index: submitted.index, submitted_model: request['model'], submitted_effort: effort ?? null, observed_model: null, observed_effort: 'unknown', observed_host_effort: session.settings['effort'] ?? null,
       boundary: 'provider_request',
-      selected_model: selectedModel, selected_effort: selectedEffort, effort_resolution: nativeUltra ? 'native_ultra' : 'direct',
+      selected_model: selectedModel, selected_effort: selectedEffort, effort_resolution: update.present ? 'configuration_update' : nativeUltra ? 'native_ultra' : 'direct',
       request_kind: session.requestKind ?? 'unknown',
-      reason: 'request_applied', applied: request['model'] === selectedModel && (route.effortEdit?.kind === 'omit' ? effort === undefined : !route.effort || effort === selectedEffort || nativeUltra) });
+      reason: 'request_applied', applied: request['model'] === selectedModel && (route.effortEdit?.kind === 'omit' ? effort === undefined : !update.present && !route.effort || effort === selectedEffort || nativeUltra) });
     return binding;
   }
   close(): void { for (const s of this.sessions.values()) { s.controller?.abort(); s.done?.({localClose:true}); } }

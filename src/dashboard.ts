@@ -294,6 +294,8 @@ export const startDashboard = (sources: DashboardSources, port: number, runtime:
         // An open stream keeps the frame current, so answer with it at once; its `at` tells when it was built. Waiting for
         // the rebuild in flight held the answer for up to a whole rebuild while records kept arriving (#215).
         if (!loaded || !subscribers.size) {
+          // A snapshot can arrive before the next metadata check even when OS events are unavailable.
+          if (!subscribers.size) for (const watcher of watchers) watcher.reconcile();
           await refresh();
           // Without a viewer nothing else catches up on new records, so the request waits out the rebuild pause once.
           // A timer can wake a millisecond before Date.now() reaches its delay, and the refresh then skipped the rebuild (#266).
