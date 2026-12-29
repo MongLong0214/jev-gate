@@ -86,9 +86,11 @@ const contextOf = (result: { stdout: string | null }): string => {
   if (!result.stdout) return '';
   return String(obj(obj(JSON.parse(result.stdout))?.['hookSpecificOutput'])?.['additionalContext'] ?? '');
 };
-/** A person's Persistent mode (GPT-6.3 Astra) fixes the model and omits the effort: a routed value would end it, so both stay native. */
+// Persistent fixes both dimensions. Native Codex can omit the effort or serialize it as
+// "disabled" (0.180.0). Substituting a normal API effort would exit the host's mode.
 const persistentMode = (session: Session, effort: unknown, model: string): boolean =>
-  effort === 'persistent' || session.settings['effort'] === 'persistent' || model === 'gpt-6.3-astra' && effort == null;
+  effort === 'persistent' || effort === 'disabled' || session.settings['effort'] === 'persistent' ||
+  model === 'gpt-6.3-astra' && effort == null;
 const deny = (reason: string): Obj => ({ hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: reason } });
 const safeGitEnv = (env: Env): Env => Object.fromEntries(Object.entries(env).filter(([k]) => !k.startsWith('GIT_')));
 // Fixed text per closed category: the original exception can carry paths, prompts or host payloads.

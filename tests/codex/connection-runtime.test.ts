@@ -153,9 +153,22 @@ describe.skipIf(process.env['JEV_CODEX_E2E'] !== '1')('ordinary native Codex aut
           expect(nativeRows.some(r => r['phase'] === 'codex_route_applied' && r['selected_effort'] === 'low' && r['applied'] === true)).toBe(true);
           expect(nativeRows.filter(r => r['phase'] === 'codex_model_request')).toHaveLength(2);
           expect(nativeRows.some(r => r['phase'] === 'codex_route_applied' && r['applied'] === false)).toBe(false);
-          // Native tool loops preserve opaque reasoning and every tool result while reassessing visible progress.
           writeFileSync(policyFile, JSON.stringify({ gate: { mode: 'off' }, compact: { enabled: false } }));
-          mode = 'simple'; const rootContinuation = await start(false);
+          // Native Persistent mode is exposed to the plugin only through the provider request.
+          mode = 'simple';
+          const persistent = await rpc.request('thread/start', { cwd: workspace, ephemeral: true, model: 'gpt-6.3-astra',
+            config: { model_reasoning_effort: 'persistent' }, approvalPolicy: 'never', sandbox: 'read-only' });
+          expect(persistent['reasoningEffort']).toBe('persistent');
+          const persistentId = String((persistent['thread'] as Obj)['id']);
+          const persistentAt = requests.length;
+          await turn(persistentId, 'Summarize the test fixture in one sentence.');
+          expect(requests.slice(persistentAt).map(r => r['model'])).toEqual(['gpt-6.3-astra']);
+          expect([undefined, 'persistent', 'disabled']).toContain(submittedEffort(requests.at(-1)!));
+          const persistentRows = readdirSync(trace).filter(f => f.endsWith('.json')).map(f => JSON.parse(readFileSync(join(trace, f), 'utf8')) as Obj).filter(r => r['session_id'] === persistentId);
+          expect(persistentRows.some(r => r['phase'] === 'codex_router_intent' || r['phase'] === 'codex_route_applied')).toBe(false);
+          expect(persistentRows.some(r => r['phase'] === 'codex_router_skipped')).toBe(true);
+          // Native tool loops preserve opaque reasoning and every tool result while reassessing visible progress.
+          const rootContinuation = await start(false);
           await turn(rootContinuation, 'Seed the native reasoning effort.');
           const seed = requests.at(-1)!['input'] as Obj[];
           const priorFiles = new Set(readdirSync(trace));

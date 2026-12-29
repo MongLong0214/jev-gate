@@ -775,6 +775,22 @@ describe('original Codex root execution boundaries', () => {
     expect(f.fetchImpl).not.toHaveBeenCalled();
     f.rpc.close();
   });
+  it('preserves the disabled wire effort of a native Persistent session on the root and follow-up requests', async () => {
+    const f = await nativeBillingFixture();
+    const model = 'gpt-6.3-astra';
+    f.policy.catalog.push({ model, description: 'Frontier model for challenging coding tasks.',
+      supportedReasoningEfforts: ['low', 'high', 'persistent'].map(reasoningEffort => ({ reasoningEffort })) });
+    const request = { ...f.request, model, reasoning: { effort: 'disabled' } };
+    const next = { ...request, input: [...request.input,
+      { type: 'message', role: 'assistant', phase: 'commentary', content: 'Next, verify the resulting files.' },
+      { type: 'function_call', name: 'exec_command', call_id: 'test', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'test', output: 'ok' }] };
+    for (const input of [request, request, next]) {
+      expect((await f.policy.externalRequest('root', input, new AbortController().signal, 'codex-tui')).request).toEqual(input);
+    }
+    expect(f.fetchImpl).not.toHaveBeenCalled();
+    f.rpc.close();
+  });
   it.each(['gpt-6-sol','fixture-A'])('a codex exec root pinned to %s keeps it on every request, superseded or the configured model',async model=>{
     // gpt-6.1-sol supersedes gpt-6-sol; fixture-A is the session's configured model. Jev would move either to fixture-B/max.
     const f = await fixture(true,'fixture-B','max');
