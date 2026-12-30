@@ -1,11 +1,92 @@
 import { createServer, request } from 'node:http';
-import { gzipSync } from 'node:zlib';
+import { createHash } from 'node:crypto';
+import * as zlib from 'node:zlib';
 import { mkdtempSync, writeFileSync, rmSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { startCodexSession } from '../../src/codex/launch.js';
+import { InterruptedPolicy } from '../../src/codex/policy.js';
 import type { Obj } from '../../src/codex/source.js';
+
+it.for(['length', 'chunked', 'zstd', 'unknown encoding', 'invalid zstd', 'invalid json', 'failed transform'] as const)('delivers uninspected Codex uploads exactly once (%s, #437)', async (mode, ctx) => {
+  if (mode === 'zstd' && !zlib.zstdCompressSync) ctx.skip('Host Node lacks zstd');
+  const root = mkdtempSync(join(tmpdir(), 'jev-native-large-'));
+  writeFileSync(join(root, 'codex'), `#!${process.execPath}\nimport {createInterface} from 'node:readline';createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id!==undefined)process.stdout.write(JSON.stringify({id:m.id,result:m.method==='model/list'?{data:[],nextCursor:null}:{}})+'\\n');});\n`, { mode: 0o755 });
+  writeFileSync(join(root, 'policy.json'), '{}');
+  const forwarded: Array<{ url?: string | undefined; hash: string; encoding?: string | undefined; auth?: string | undefined }> = [];
+  const upstream = createServer(async (req, res) => {
+    const hash = createHash('sha256');
+    for await (const chunk of req) hash.update(chunk);
+    forwarded.push({ url: req.url, hash: hash.digest('hex'), encoding: req.headers['content-encoding'], auth: req.headers.authorization });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end('data: {"type":"response.completed","response":{"status":"completed","model":"native","usage":{"input_tokens":42,"input_tokens_details":{"cached_tokens":10,"cache_write_tokens":2},"output_tokens":2}}}\n\n');
+  });
+  await new Promise<void>(r => upstream.listen(0, '127.0.0.1', r));
+  const session = await startCodexSession({ cwd: root, env: { HOME: root, PATH: root, JEV_CODEX_CONFIG: join(root, 'policy.json'), JEV_GATE_STATE_DIR: join(root, 'state'), JEV_CODEX_TRACE_DIR: join(root, 'trace'), JEV_CODEX_UPSTREAM: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1` }, connection: { token: 'a'.repeat(64), port: 0 } });
+  try {
+    await session.policy.externalHook({ hook_event_name: 'SessionStart', session_id: 's', cwd: root, model: 'native' });
+    await session.policy.externalHook({ hook_event_name: 'UserPromptSubmit', session_id: 's', cwd: root, turn_id: 'p', prompt: 'Check this fixture.' });
+    const router = vi.spyOn(session.policy, 'externalRequest').mockImplementation(async (_id, request) => ({ request }));
+    if (mode === 'failed transform') router.mockRejectedValueOnce(new Error('PRIVATE failure'));
+    const compact = vi.spyOn(session.policy, 'compactRequest');
+    const submitted = vi.spyOn(session.policy, 'observeRequest');
+    const observed = vi.spyOn(session.policy, 'observeUsage');
+    const large = ['length', 'chunked', 'zstd'].includes(mode);
+    const original = large ? Buffer.concat([Buffer.from('{"model":"native","input":[{"type":"input_image","image_url":"data:image/png;base64,'), Buffer.alloc(33 * 1024 * 1024, 'A'), Buffer.from('"}]}')])
+      : Buffer.from(mode === 'invalid json' ? 'PRIVATE {' : '{ "model" : "native", "input": [], "value": "PRIVATE" }');
+    const wire = mode === 'zstd' ? zlib.zstdCompressSync(original) : original;
+    const encoding = mode === 'zstd' || mode === 'invalid zstd' ? 'zstd' : mode === 'unknown encoding' ? 'future' : undefined;
+    const path = mode === 'chunked' ? '/responses/compact?test=1' : '/responses?test=1';
+    const url = session.url.replace('ws:', 'http:') + `/native/${session.token}`;
+    const status = await new Promise<number | undefined>((resolve, reject) => {
+      const req = request(url + path, { method: 'POST', headers: {
+        authorization: 'Bearer native-test', 'session-id': 's', ...(encoding ? { 'content-encoding': encoding } : {}),
+        ...(mode === 'chunked' ? {} : { 'content-length': wire.length }),
+      } }, res => { res.resume(); res.once('end', () => resolve(res.statusCode)); });
+      req.once('error', reject);
+      if (mode === 'chunked') req.write(wire.subarray(0, -4096));
+      req.end(mode === 'chunked' ? wire.subarray(-4096) : wire);
+    });
+    expect(status).toBe(200);
+    expect(forwarded).toEqual([{ url: '/v1' + path, hash: createHash('sha256').update(wire).digest('hex'), encoding, auth: 'Bearer native-test' }]);
+    expect(router).toHaveBeenCalledTimes(mode === 'failed transform' ? 1 : 0); router.mockClear();
+    expect(compact).not.toHaveBeenCalled();
+    expect(submitted).not.toHaveBeenCalled();
+    if (mode !== 'chunked') await vi.waitFor(() => expect(observed).toHaveBeenCalledTimes(1));
+    const rows = readdirSync(join(root, 'trace')).map(file => JSON.parse(readFileSync(join(root, 'trace', file), 'utf8')) as Obj);
+    const find = (phase: string) => rows.find(r => r['phase'] === phase);
+    expect(JSON.stringify(rows)).not.toMatch(/PRIVATE|data:image|Bearer native-test/);
+    expect(find('codex_route_applied')).toBeUndefined();
+    if (mode === 'chunked') {
+      const receipt = rows.find(r => r['phase'] === 'codex_compact' && r['stage'] === 'prepared');
+      expect(receipt).toMatchObject({ applied: false, path: 'native', request_id: expect.any(String), reason: 'request_inspection_limit' });
+      expect(rows.find(r => r['phase'] === 'codex_compact' && r['stage'] === 'result')).toMatchObject({
+        request_id: receipt?.['request_id'], outcome: 'completed', usage: { input: 30, read: 10, write: 2, output: 2 }, total_token_saving: 'unmeasured',
+      });
+      expect(find('codex_model_request')).toBeUndefined();
+    } else {
+      const reason = large ? 'request_inspection_limit' : mode === 'failed transform' ? 'request_transform_failed' : 'request_unreadable';
+      const requestId = observed.mock.calls[0]?.[2]?.requestId;
+      expect(requestId).toEqual(expect.any(String));
+      expect(find('codex_router_skipped')).toMatchObject({ request_id: requestId, reason, applied: false });
+      expect(find('codex_router_skipped')?.['known_not_sent']).toBe(mode === 'failed transform' ? undefined : true);
+      expect(find('codex_model_request')).toMatchObject({ request_id: requestId, submitted_model: null, submitted_effort: null });
+      expect(find('codex_router_response')).toMatchObject({ request_id: requestId, reason: 'request_uninspected', observed_model: 'native', provider_input_tokens: 42 });
+    }
+    const next = await fetch(url + '/responses', { method: 'POST', headers: { 'session-id': 's' }, body: '{"model":"native","input":[]}' });
+    expect(next.status).toBe(200); await next.text();
+    expect(router).toHaveBeenCalledTimes(1);
+    expect(submitted).toHaveBeenCalledTimes(1);
+    expect(forwarded).toHaveLength(2);
+    if (mode === 'failed transform') {
+      router.mockRejectedValueOnce(new InterruptedPolicy());
+      const interrupted = await fetch(url + '/responses', { method: 'POST', headers: { 'session-id': 's' }, body: '{}' });
+      expect(interrupted.status).toBe(409);
+      expect(forwarded).toHaveLength(2);
+    }
+  } finally { await session.close(); upstream.closeAllConnections(); await new Promise<void>(r => upstream.close(() => r())); rmSync(root, { recursive: true, force: true }); }
+});
 
 it('forwards execution guidance only for a changed full-context pair and preserves native compact and incremental requests', async () => {
   const root = mkdtempSync(join(tmpdir(), 'jev-routed-execution-'));
@@ -140,13 +221,20 @@ it.each([false, true])('survives an upstream connection reset before headers or 
   } finally { abort?.(); await session.close(); upstream.closeAllConnections(); await new Promise<void>(r => upstream.close(() => r())); rmSync(root, { recursive: true, force: true }); }
 });
 
-it.each(['before_headers', 'during_stream', 'completed_gzip', 'duplicate_completed', 'failed_sse', 'incomplete_sse', 'http_error', 'clean_eof', 'clean_eof_gzip'])('settles an exact native model request on %s without replay or invented usage (#396, #397, #404)', async scenario => {
+it.each(['during_upload', 'upload_rejected', 'before_headers', 'during_stream', 'completed_gzip', 'duplicate_completed', 'failed_sse', 'incomplete_sse', 'http_error', 'clean_eof', 'clean_eof_gzip'])('settles an exact native model request on %s without replay or invented usage (#396, #397, #404, #437)', async scenario => {
   const root = mkdtempSync(join(tmpdir(), 'jev-request-terminal-'));
   writeFileSync(join(root, 'codex'), `#!${process.execPath}\nimport {createInterface} from 'node:readline';createInterface({input:process.stdin}).on('line',line=>{const m=JSON.parse(line);if(m.id!==undefined)process.stdout.write(JSON.stringify({id:m.id,result:m.method==='model/list'?{data:[],nextCursor:null}:{}})+'\\n');});\n`, { mode: 0o755 });
   writeFileSync(join(root, 'policy.json'), '{}');
   let arrived!: () => void; const receiving = new Promise<void>(r => { arrived = r; }); let sent = 0;
   const value = { id: 'response-1', model: 'gpt-6.1-sol', status: scenario === 'failed_sse' ? 'failed' : scenario === 'incomplete_sse' ? 'incomplete' : 'completed', usage: { input_tokens: 42, output_tokens: 2 } };
   const upstream = createServer(async (req, res) => {
+    if (scenario === 'during_upload' || scenario === 'upload_rejected') {
+      sent++; req.once('data', () => {
+        arrived();
+        if (scenario === 'upload_rejected') { res.writeHead(413); res.end('native limit'); }
+      });
+      return;
+    }
     for await (const _ of req) { /* The fixture never forwards a real prompt. */ }
     sent++;
     if (scenario === 'before_headers') { arrived(); return; }
@@ -154,7 +242,7 @@ it.each(['before_headers', 'during_stream', 'completed_gzip', 'duplicate_complet
     res.writeHead(200, { 'content-type': 'text/event-stream', ...(scenario.endsWith('_gzip') ? { 'content-encoding': 'gzip' } : {}) });
     if (scenario === 'during_stream') { res.write('data: {"type":"response.created"}\n\n'); arrived(); return; }
     const bytes = Buffer.from(`data: ${JSON.stringify(scenario.startsWith('clean_eof') ? { type: 'response.created', response: { id: value.id, status: 'in_progress' } } : { type: `response.${value.status}`, response: value })}\n\n`);
-    res.end(scenario.endsWith('_gzip') ? gzipSync(bytes) : scenario === 'duplicate_completed' ? Buffer.concat([bytes, bytes]) : bytes); arrived();
+    res.end(scenario.endsWith('_gzip') ? zlib.gzipSync(bytes) : scenario === 'duplicate_completed' ? Buffer.concat([bytes, bytes]) : bytes); arrived();
   });
   await new Promise<void>(r => upstream.listen(0, '127.0.0.1', r));
   const session = await startCodexSession({ cwd: root, env: { HOME: root, PATH: root, JEV_CODEX_CONFIG: join(root, 'policy.json'), JEV_GATE_STATE_DIR: join(root, 'state'), JEV_CODEX_TRACE_DIR: join(root, 'trace'), JEV_CODEX_UPSTREAM: `http://127.0.0.1:${(upstream.address() as { port: number }).port}/v1` }, connection: { token: 'a'.repeat(64), port: 0 } });
@@ -164,7 +252,23 @@ it.each(['before_headers', 'during_stream', 'completed_gzip', 'duplicate_complet
     const cancelled = vi.spyOn(session.policy, 'observeRequestCancellation'), failed = vi.spyOn(session.policy, 'observeRequestFailure'), observed = vi.spyOn(session.policy, 'observeUsage');
     const endpoint = `${session.url.replace('ws:', 'http:')}/native/${session.token}/responses`;
     const headers = { 'session-id': 's', 'x-codex-turn-metadata': '{"session_id":"s"}' };
-    if (scenario === 'before_headers' || scenario === 'during_stream') {
+    if (scenario === 'during_upload' || scenario === 'upload_rejected') {
+      // No second chunk until upstream has seen the first. Buffering here would hang the test.
+      const client = request(endpoint, { method: 'POST', headers: { ...headers, 'content-length': 34 * 1024 * 1024 } });
+      client.on('error', () => undefined);
+      const response = new Promise<number | undefined>(resolve => client.once('response', res => { res.resume(); res.once('end', () => resolve(res.statusCode)); }));
+      client.write('first bytes'); await receiving;
+      if (scenario === 'during_upload') {
+        client.destroy();
+        await vi.waitFor(() => expect(cancelled).toHaveBeenCalledTimes(1));
+        expect(failed).not.toHaveBeenCalled();
+      } else {
+        expect(await response).toBe(413); client.destroy();
+        expect(failed.mock.calls[0]?.[2]).toMatchObject({ stage: 'http', status: 413 });
+        expect(failed).toHaveBeenCalledTimes(1); expect(cancelled).not.toHaveBeenCalled();
+      }
+      expect(observed).not.toHaveBeenCalled();
+    } else if (scenario === 'before_headers' || scenario === 'during_stream') {
       const client = request(endpoint, { method: 'POST', headers }, res => res.resume()); client.on('error', () => undefined); client.end('{}');
       await receiving; client.destroy();
       await vi.waitFor(() => expect(cancelled).toHaveBeenCalledTimes(1));

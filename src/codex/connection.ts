@@ -129,19 +129,21 @@ export const connectionRequest = async (env: Env, path: '/hook' | '/agent', inpu
 /** #287: every unanswered helper call leaves one failure row named by its closed reason, never by its exception or reply body. */
 export const recordConnectionFailure = (trace: TraceWriter | undefined, reason: ConnectionFailure, fields: Obj): boolean =>
   trace?.write('failure', { host: 'codex', ...fields, error_first_line: `connection_${reason}`, connection_failure: reason }).ok === true;
-const healthy = async (state: Connection, signal?: AbortSignal): Promise<boolean> => {
+const health = async (state: Connection, signal?: AbortSignal): Promise<'ready' | 'draining' | 'unreachable'> => {
   try {
     const timeout = AbortSignal.timeout(250);
     const response = await fetch(`http://127.0.0.1:${state.port}/health`, { headers: { authorization: `Bearer ${state.token}` }, signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-    return response.ok && obj(await response.json())?.['ready'] === true;
-  } catch { return false; }
+    const status = response.ok ? obj(await response.json()) : null;
+    return status?.['draining'] === true ? 'draining' : status?.['ready'] === true ? 'ready' : 'unreachable';
+  } catch { return 'unreachable'; }
 };
 /** Doctor never provisions credentials, starts a helper, edits config or grants hook trust. */
 export const connectionDiagnostic = async (env: Env): Promise<{ state: 'disabled' | 'absent' | 'invalid' | 'ready' | 'unreachable'; version: string | null }> => {
   if (!enabled(env)) return { state: 'disabled', version: null };
   const state = read(env);
   if (!state) return { state: existsSync(statePath(env)) ? 'invalid' : 'absent', version: null };
-  return { state: await healthy(state) ? 'ready' : 'unreachable', version: (await import('../release-info.js')).packageVersion(state.root, 'codex') };
+  const status = await health(state);
+  return { state: status === 'draining' ? 'disabled' : status, version: (await import('../release-info.js')).packageVersion(state.root, 'codex') };
 };
 /** #282: whether a connection owner record exists. Its liveness proves nothing about the provider a session loaded; the MCP can start the helper independently. */
 export const connectionOwner = (env: Env): 'absent' | 'present' => existsSync(statePath(env)) ? 'present' : 'absent';
@@ -166,14 +168,16 @@ export const ensureConnection = async (root: string, env: Env, signal?: AbortSig
   try {
     signal.throwIfAborted();
     const previous = read(env);
-    if (previous && await healthy(previous, signal)) {
+    const status = previous && await health(previous, signal);
+    if (status === 'draining') return false;
+    if (previous && status === 'ready') {
       if (previous.root === root || packageVersion(root) <= packageVersion(previous.root)) { await provision(previous, env, signal); return true; }
       // Only a newer installed package can replace an older helper. Old MCP clients cannot downgrade it.
       try {
         const response = await fetch(`http://127.0.0.1:${previous.port}/restart`, { method: 'POST', headers: { authorization: `Bearer ${previous.token}` }, signal: AbortSignal.any([signal, AbortSignal.timeout(500)]) });
         if (!response.ok) return true; // Busy helpers keep serving; retry the update at a later idle check.
         const until = Date.now() + 500;
-        while (await healthy(previous, signal)) {
+        while (await health(previous, signal) === 'ready') {
           if (Date.now() >= until) return false;
           await delay(25, undefined, { signal });
         }
@@ -184,7 +188,7 @@ export const ensureConnection = async (root: string, env: Env, signal?: AbortSig
     const child = spawn(process.execPath, [join(root, 'dist', 'cli.mjs'), 'connection-serve'], { cwd: root, env, detached: true, stdio: 'ignore' });
     child.on('error', () => undefined); child.unref();
     do {
-      const state = read(env); if (state && await healthy(state, signal)) { await provision(state, env, signal); return true; }
+      const state = read(env); if (state && await health(state, signal) === 'ready') { await provision(state, env, signal); return true; }
       await delay(50, undefined, { signal });
     } while (!signal.aborted);
     return false;
@@ -224,6 +228,7 @@ export const serveConnection = async (root: string, env: Env): Promise<void> => 
   let timer: NodeJS.Timeout | undefined;
   let closing = false;
   let ready = false;
+  let draining = false;
   const close = async (): Promise<void> => { if (closing) return; closing = true; if (timer) clearInterval(timer); await session?.close(); rmSync(lock, { recursive: true, force: true }); };
   const installedPlugins = async (sameVersion = true): Promise<number> => {
     const result = await session!.rpc.request('plugin/installed', {}, 5000);
@@ -242,7 +247,7 @@ export const serveConnection = async (root: string, env: Env): Promise<void> => 
     return plugin['localVersion'] === null || plugin['localVersion'] === undefined || plugin['localVersion'] === version ? 1 : 0;
   };
   try {
-    session = await startCodexSession({ env, cwd: home(env), ...(env['JEV_CODEX_CONNECTION_TEST_NO_AUTH'] === '1' ? { nativeAuth: false } : {}), connection: { token: state.token, port: state.port, ready: () => ready, restart: () => { void close(); } } });
+    session = await startCodexSession({ env, cwd: home(env), ...(env['JEV_CODEX_CONNECTION_TEST_NO_AUTH'] === '1' ? { nativeAuth: false } : {}), connection: { token: state.token, port: state.port, ready: () => ready, draining: () => draining, restart: () => { void close(); } } });
     state.port = Number(new URL(session.url).port);
     const user = await userConfig(session.rpc);
     if (!env['JEV_CODEX_UPSTREAM']) {
@@ -261,11 +266,33 @@ export const serveConnection = async (root: string, env: Env): Promise<void> => 
     timer = setInterval(() => {
       if (checking || closing) return; checking = true;
       void (async () => {
-        if (existsSync(join(root, '.codex-plugin', 'plugin.json')) && await installedPlugins(false) === 1) { absentSince = undefined; return; }
+        if (existsSync(join(root, '.codex-plugin', 'plugin.json')) && await installedPlugins(false) === 1) {
+          absentSince = undefined;
+          if (!draining) return;
+          // Yield to a fresh startup after the last cached client leaves, including
+          // when a changed version or owner edit prevents reactivation here.
+          if (!session!.hasNativeClients()) {
+            if (await session!.retire(async () => {})) await close();
+          } else if (await installedPlugins() === 1) {
+            await installConnection(session!.rpc, state, env);
+            draining = false;
+          }
+          return;
+        }
         // Native updates may briefly remove an entry. Confirm absence on a later poll,
         // and retain active inference, hooks and owned workers even after real removal.
         if (absentSince === undefined) { absentSince = Date.now(); return; }
         if (Date.now() - absentSince < 5000) return;
+        if (session!.hasNativeClients()) {
+          if (!draining && session!.idle()) {
+            // No await between claiming transport-only mode and admitting the next upload.
+            draining = true;
+            session!.policy.forgetNativeSessions();
+            try { await restoreConnection(session!.rpc, env); }
+            catch (error) { draining = false; throw error; }
+          }
+          return;
+        }
         if (await session!.retire(() => restoreConnection(session!.rpc, env))) await close();
       })().catch(() => undefined).finally(() => { checking = false; });
     }, 5000);

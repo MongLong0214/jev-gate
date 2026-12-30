@@ -6,7 +6,7 @@ import { expect, it, vi } from 'vitest';
 import { serveConnection } from '../../src/codex/connection.js';
 import * as launch from '../../src/codex/launch.js';
 
-it('keeps an active stream and worker across plugin upgrades, tolerates a transient absence, and retires only an idle removed installation (#322)', async () => {
+it.each(['idle', 'in turn', 'setting changed'] as const)('keeps streams and workers through upgrades and drains a removed installation (%s, #322, #437)', async mode => {
   const root = mkdtempSync(join(tmpdir(), 'jev-lifecycle-'));
   const home = join(root, 'home'); mkdirSync(home);
   mkdirSync(join(root, '.codex-plugin')); writeFileSync(join(root, '.codex-plugin/plugin.json'), '{"version":"1.0.0"}');
@@ -26,8 +26,10 @@ let revision=0;createInterface({input:process.stdin}).on('line',line=>{
  process.stdout.write(JSON.stringify({id:m.id,result})+'\\n');});
 `, { mode: 0o755 });
   let finish: (() => void) | undefined;
+  const uploads: string[] = [];
   const upstream = createServer(async (req, res) => {
-    for await (const _ of req) { /* Consume the request before streaming. */ }
+    let input = ''; for await (const chunk of req) input += String(chunk);
+    uploads.push(input);
     res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: {"type":"response.created"}\n\n');
     finish = () => res.end('data: {"type":"response.completed"}\n\n');
   });
@@ -56,8 +58,57 @@ let revision=0;createInterface({input:process.stdin}).on('line',line=>{
     held.mockRestore(); plugin(true, '1.1.0'); await poll(); await healthy();
     plugin(false); await poll(); await healthy();
     plugin(true, '1.1.0'); await poll(); await healthy(); // One missing sample is not an uninstall.
-    plugin(false); await poll(); await poll(); await service;
-    expect(JSON.parse(readFileSync(configPath, 'utf8'))).toEqual(original);
+    const endpoint = `${base}/native/${state.token}/responses`;
+    const auth = { authorization: `Bearer ${state.token}` };
+    const send = (body: string) => fetch(endpoint, { method: 'POST', headers: { 'session-id': 's' }, body });
+    const config = () => JSON.parse(readFileSync(configPath, 'utf8'));
+    if (mode !== 'idle') {
+      await session!.policy.externalHook({ hook_event_name: 'SessionStart', session_id: 's', cwd: root, model: 'owner-model' });
+      await session!.policy.externalHook({ hook_event_name: 'UserPromptSubmit', session_id: 's', cwd: root, prompt: 'Run a tool.' });
+      const first = await send('{}'); finish!(); await first.text();
+      // There is no open HTTP request while Codex runs the tool.
+      expect((await fetch(base + '/restart', { method: 'POST', headers: auth })).status).toBe(409);
+    }
+    plugin(false); await poll(); await poll();
+    expect(config()).toEqual(original);
+    if (mode !== 'idle') {
+      const health = async () => (await fetch(base + '/health', { headers: auth })).json();
+      expect(await health()).toMatchObject({ ready: false, draining: true });
+      const route = vi.spyOn(session!.policy, 'externalRequest');
+      const compact = vi.spyOn(session!.policy, 'compactRequest');
+      const hook = vi.spyOn(session!.policy, 'externalHook');
+      const dispatch = vi.spyOn(session!.policy, 'dispatch');
+      expect(await (await fetch(base + '/hook', { method: 'POST', headers: auth, body: '{}' })).json()).toEqual({});
+      expect((await fetch(base + '/agent', { method: 'POST', headers: auth, body: '{}' })).status).toBe(503);
+      expect(hook).not.toHaveBeenCalled(); expect(dispatch).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 39 * 60_000); await poll();
+      const raw = '{  "model" : "owner-model", "input": [] }';
+      const next = await send(raw); finish!(); expect(await next.text()).toContain('response.completed');
+      expect(uploads).toEqual(['{}', '{}', raw]);
+      expect(route).not.toHaveBeenCalled(); expect(compact).not.toHaveBeenCalled();
+      vi.setSystemTime(Date.now() + 39 * 60_000); await poll(); await healthy();
+      if (mode === 'setting changed') writeFileSync(configPath, JSON.stringify({ ...original, openai_base_url: 'https://owner.example' }));
+      plugin(true); await poll();
+      if (mode === 'in turn') {
+        expect(config().openai_base_url).toBe(endpoint.slice(0, -'/responses'.length));
+        expect(await health()).toMatchObject({ ready: true });
+        // The helper missed hooks while disabled. Never select using the old prompt.
+        const unbound = await send(raw); finish!(); await unbound.text();
+        expect(route).not.toHaveBeenCalled(); expect(compact).not.toHaveBeenCalled();
+        expect(uploads.at(-1)).toBe(raw);
+        await session!.policy.externalHook({ hook_event_name: 'SessionStart', session_id: 's', cwd: root, model: 'owner-model' });
+        await session!.policy.externalHook({ hook_event_name: 'UserPromptSubmit', session_id: 's', cwd: root, prompt: 'Continue.' });
+        const resumed = await send('{}'); finish!(); await resumed.text();
+        expect(route).toHaveBeenCalledTimes(1);
+      } else {
+        expect(config().openai_base_url).toBe('https://owner.example');
+        expect(await health()).toMatchObject({ ready: false });
+      }
+      plugin(false); await poll(); await poll();
+      vi.setSystemTime(Date.now() + 61 * 60_000); await poll();
+    }
+    await service;
+    expect(config()).toEqual(mode === 'setting changed' ? { ...original, openai_base_url: 'https://owner.example' } : original);
   } finally {
     finish?.(); await session?.close(); await service;
     vi.useRealTimers(); vi.restoreAllMocks(); upstream.closeAllConnections(); await new Promise<void>(r => upstream.close(() => r()));

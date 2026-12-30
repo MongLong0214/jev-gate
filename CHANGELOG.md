@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.8.93 — 2026-12-30 — Keep native Codex requests moving across large uploads and plugin changes
+
+- Fix a local 502 when a Codex request or its decoded zstd body exceeds 32 MiB ([#437](https://github.com/MongLong0214/jev-gate/issues/437)). The limit now applies only to inspection. Forward large and unreadable uploads unchanged, including chunked requests and native compaction. Preserve upstream errors and never replay an inference.
+- Defer helper replacement between tool calls in a live native turn. On confirmed disable or removal, restore owned settings for new sessions. Keep the old address available for native traffic for up to one hour of inactivity, with routing, content inspection and worker dispatch off. Preserve owner edits on reactivation.
+- Report skipped inspection and observed usage separately. Scripted local tests verify delivery and recovery. They do not measure live token savings.
+
 ## v0.8.92 — 2026-12-29 — Route native Codex effort updates and show token coverage
 
 - Route ordinary Codex reasoning updates with the default native feature settings ([#433](https://github.com/MongLong0214/jev-gate/issues/433)). Keep the request-level effort, replay prior edits on an exact prefix, check model support and preserve opaque histories, scripted runs and persistent mode.

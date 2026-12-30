@@ -25,6 +25,7 @@ import { codexCallerWorkspace } from './workspace.js';
 import { writesInto } from './write-scope.js';
 import { selectRecentPrompts } from '../recent-prompts.js';
 import { wireSource } from './wire.js';
+import type { NativeSkip } from './request-body.js';
 import { normalizeUsage, tokenCount, usageCost, ModelCache } from '../cost.js';
 import { providerPrice, providerContextLimit } from '../provider-prices.js';
 import { workerStepContext, rootStepContext, requestStepKey } from './worker-step.js';
@@ -36,7 +37,7 @@ import { normalizeCatalog, codexTargetAllowed, generalCodexModel, hostControlled
 import { applyEffort, type PairPatch } from '../../mods/router/hooks/selection.js';
 import type { RoutingCache } from '../../mods/router/hooks/context.js';
 
-export interface CodexSubmission { prompt: string | null; model: string; effort: string | null; requestId: string; epoch: string; index: number | null; scope: 'root' | 'child'; parent: string | null; defaultCachePolicy: boolean; billing: CodexBilling; cacheInput?: RequestShape; updatePresent?: boolean }
+export interface CodexSubmission { prompt: string | null; model: string | null; effort: string | null; requestId: string; epoch: string; index: number | null; scope: 'root' | 'child'; parent: string | null; defaultCachePolicy: boolean; billing: CodexBilling; cacheInput?: RequestShape; updatePresent?: boolean }
 export interface CodexRequestFailure { stage: 'connect' | 'stream' | 'http' | 'sse' | 'eof'; elapsed_ms: number; status?: number }
 interface WorkerDispatch {
   parent: Session; prompt: string; tool: string; input: Obj; signal: AbortSignal;
@@ -111,10 +112,24 @@ const preflight = (category: CodexFailure['category']): CodexFailure => ({ categ
 /** Fixed: a thrown dispatch can carry paths, prompts or host payloads. */
 export const DISPATCH_FAILED = 'Jev dispatch failed or was interrupted. No completion is claimed. Continue in the main session or inspect the current job.';
 
+export class InterruptedPolicy extends Error {
+  constructor() { super('interrupted policy'); }
+}
+
 /** A Codex execution adapter over the existing Gate state machine. No policy decisions are delegated to prose. */
 export class CodexPolicy {
   readonly sessions = new Map<string, Session>();
   hasActiveWorkers(): boolean { return [...this.sessions.values()].some(s => s.dispatch && !s.dispatch.settled); }
+  hasActiveNativeTurn(): boolean { return [...this.sessions.values()].some(s => s.external && s.turn && !s.controller?.signal.aborted); }
+  /** After missed hooks, only a fresh SessionStart can bind policy to native traffic again. */
+  forgetNativeSessions(): void {
+    for (const [id, session] of this.sessions) {
+      if (!session.external) continue;
+      session.controller?.abort();
+      this.sessions.delete(id);
+      this.hooked.delete(id);
+    }
+  }
   catalog: CodexModel[] = [];
   catalogComplete = false;
   catalogExcluded: Record<string, number> = {};
@@ -362,7 +377,7 @@ export class CodexPolicy {
       session.routePending = pending;
     }
     if (session.routePending) await session.routePending;
-    if (signal.aborted || requestController?.signal.aborted || session.prompt !== requestPrompt) throw new Error('interrupted policy');
+    if (signal.aborted || requestController?.signal.aborted || session.prompt !== requestPrompt) throw new InterruptedPolicy();
     if (session.epoch !== requestEpoch || this.sessions.get(id) !== session) return { request };
     if (key !== session.rootInput) return this.rootContinuation(session, request, signal, originator, billing, cachePolicy);
     const current = runtimeCodexPolicy({ ...this.env, JEV_CODEX_MODEL: model }, this.catalog);
@@ -434,7 +449,7 @@ export class CodexPolicy {
       } else this.trace?.write('codex_router_skipped', { host: 'codex', session_id: session.id, prompt_id: prompt, scope: 'root', index: step.index, reason: 'root_continuation_context_unavailable', known_not_sent: true });
     }
     if (step.pending) await step.pending;
-    if (signal.aborted || controller?.signal.aborted || session.prompt !== prompt || session.epoch !== sourceEpoch || this.sessions.get(session.id) !== session) throw new Error('interrupted policy');
+    if (signal.aborted || controller?.signal.aborted || session.prompt !== prompt || session.epoch !== sourceEpoch || this.sessions.get(session.id) !== session) throw new InterruptedPolicy();
     const current = runtimeCodexPolicy({ ...this.env, JEV_CODEX_MODEL: model }, this.catalog);
     const target = step.patch.model ?? model, candidate = codexCandidates(this.catalog, current.router.allowAstra, model).find(c => c.id === target);
     const selectedEffort = step.patch.effortEdit?.kind === 'omit' ? null : step.patch.effort ?? nativeEffort;
@@ -512,6 +527,29 @@ export class CodexPolicy {
     const reasoning = applyEffort(obj(request['reasoning']) ?? {}, step.patch.effortEdit);
     return { request: { ...request, ...(step.patch.model ? { model: step.patch.model } : {}), ...(step.patch.effortEdit && step.patch.effortEdit.kind !== 'keep' ? { reasoning } : {}) } };
   }
+  observeNativeCompactSkip(id: string, reason: NativeSkip): CompactReceipt | undefined {
+    const prompt = this.sessions.get(id)?.prompt;
+    if (!prompt) return;
+    const receipt: CompactReceipt = { request_id: randomUUID(), prompt_id: prompt, path: 'native', applied: false, removed_chars: 0, selection_ids: [] };
+    this.trace?.write('codex_compact', { host: 'codex', session_id: id, ...receipt, stage: 'prepared', reason, ...(reason === 'request_transform_failed' ? {} : { sent: false }) });
+    return receipt;
+  }
+  /** Preserve request/response accounting without inferring a selection from an earlier step. */
+  observePassthrough(id: string, reason: NativeSkip, billing: CodexBilling): CodexSubmission | undefined {
+    const session = this.sessions.get(id);
+    if (!session) return;
+    const fields = { host: 'codex', session_id: id, prompt_id: session.prompt, reason, applied: false };
+    const binding: CodexSubmission = { requestId: randomUUID(), prompt: session.prompt, epoch: session.epoch, scope: session.role ? 'child' : 'root',
+      parent: session.parent ?? null, index: null, model: null, effort: null, defaultCachePolicy: false, billing };
+    session.lastSubmitted = binding;
+    session.complete = false; session.tokens = null;
+    delete session.wire; delete session.completedReply; delete session.cacheInput; delete session.cache;
+    delete session.requestModel; delete session.requestEffort;
+    const record = { ...fields, request_id: binding.requestId, scope: binding.scope, parent_session_id: binding.parent, index: null, effective_effort: 'unknown' };
+    this.trace?.write('codex_router_skipped', { ...record, ...(reason === 'request_transform_failed' ? {} : { known_not_sent: true }) });
+    this.trace?.write('codex_model_request', { ...record, context_epoch: binding.epoch, submitted_model: null, submitted_effort: null });
+    return binding;
+  }
   observeRequestFailure(id: string, submitted: CodexSubmission | undefined, failure?: CodexRequestFailure): void {
     if (!submitted) return;
     this.trace?.write('codex_model_failure', { host: 'codex', session_id: id, prompt_id: submitted.prompt, request_id: submitted.requestId, reason: failure?.stage === 'eof' ? 'response_terminal_not_observed' : 'host_request_failed', ...(failure?.stage === 'eof' ? { usage: null } : {}), ...(failure ? { failure_stage: failure.stage, elapsed_ms: failure.elapsed_ms, ...(failure.status !== undefined ? { http_status: failure.status } : {}) } : {}) });
@@ -537,13 +575,14 @@ export class CodexPolicy {
       const effort = obj(response['reasoning'])?.['effort'];
       const usage = normalizeUsage('codex', response['usage']);
       // The static API table establishes default writes only. Do not price extended/mixed policies as default.
-      const price = binding.defaultCachePolicy || usage.write === 0 ? providerPrice('codex', model ?? binding.model, typeof input === 'number' ? input : null, typeof response['service_tier'] === 'string' ? response['service_tier'] : null) : null;
-      if (binding.scope === 'child' && binding.index === 0 && model === binding.model && usage.coverage === 'complete' && typeof input === 'number' && price?.write !== undefined) {
+      const pricedModel = model ?? binding.model;
+      const price = pricedModel && (binding.defaultCachePolicy || usage.write === 0) ? providerPrice('codex', pricedModel, typeof input === 'number' ? input : null, typeof response['service_tier'] === 'string' ? response['service_tier'] : null) : null;
+      if (binding.scope === 'child' && binding.index === 0 && model !== null && model === binding.model && usage.coverage === 'complete' && typeof input === 'number' && price?.write !== undefined) {
         const previous = this.workerStarts.get(model);
         this.workerStarts.set(model, { range: [Math.min(previous?.range[0] ?? input, input), Math.max(previous?.range[1] ?? input, input)], writeRate: price.write });
         while (this.workerStarts.size > 16) this.workerStarts.delete(this.workerStarts.keys().next().value!);
       }
-      if (session && binding.prompt === session.prompt && binding.epoch === session.epoch && session.lastSubmitted?.requestId === binding.requestId && model === binding.model) {
+      if (session && binding.prompt === session.prompt && binding.epoch === session.epoch && session.lastSubmitted?.requestId === binding.requestId && model !== null && model === binding.model) {
         if (binding.cacheInput && response['status'] === 'completed' && usage.coverage === 'complete') session.cacheInput = { shape: binding.cacheInput, epoch: binding.epoch, billing: binding.billing };
         session.cache = { model, input: usage.input, read: usage.read, write: usage.write, ageMs: 0, at: Date.now(), source: 'provider_response_usage' };
         (session.modelCache ??= new ModelCache()).observe({ model, epoch: session.epoch, at: Date.now(), input: usage.input, ttlIsMinimum: true, ttlMs: binding.billing === 'api' && binding.defaultCachePolicy && usage.write !== null && usage.write > 0 ? 1_800_000 : null, read: usage.read, write: usage.write, output: usage.output });
@@ -553,9 +592,9 @@ export class CodexPolicy {
         selected_model: binding.model, selected_effort: binding.effort, submitted_effort: binding.effort, observed_model: model,
         // The response may echo the request-level value even after a history update.
         response_level_effort: typeof effort === 'string' ? effort : null,
-        observed_effort: !binding.updatePresent && typeof effort === 'string' ? effort : 'unknown',
+        observed_effort: binding.model !== null && !binding.updatePresent && typeof effort === 'string' ? effort : 'unknown',
         provider_input_tokens: tokenCount(input), response_id: typeof response['id'] === 'string' ? response['id'] : null, cache_diagnostics: cacheDiagnostics(response['prompt_cache_diagnostics']), usage, cost: usageCost(usage, price), provider_reported_cost: typeof response['cost_usd'] === 'number' && Number.isFinite(response['cost_usd']) && response['cost_usd'] >= 0 ? response['cost_usd'] : null, billing: binding.billing, subscription_cost: 'unknown', service_tier: response['service_tier'] ?? null, effective_effort: 'unknown',
-        reason: model === null ? 'response_unconfirmed' : model !== binding.model ? 'mismatch' : 'response_model_confirmed' });
+        reason: binding.model === null ? 'request_uninspected' : model === null ? 'response_unconfirmed' : model !== binding.model ? 'mismatch' : 'response_model_confirmed' });
     }
     if (session?.external && binding && binding.prompt === session.prompt && binding.epoch === session.epoch && session.lastSubmitted?.requestId === binding.requestId) {
       session.tokens = Number.isSafeInteger(input) && Number(input) >= 0 ? Number(input) : null;
