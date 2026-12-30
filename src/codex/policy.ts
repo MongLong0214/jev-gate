@@ -83,6 +83,16 @@ interface Session {
   compact?: CompactState;
   cacheInput?: { shape: RequestShape; epoch: string; billing: CodexBilling };
 }
+// The transport uses identity to retain original bytes and zstd when the pair is unchanged.
+const applyPair = (request: Obj, patch?: PairPatch): Obj => {
+  const model = patch?.model;
+  const changeModel = model && model !== request['model'];
+  const edit = patch?.effortEdit;
+  const reasoning = obj(request['reasoning']);
+  const changeEffort = edit?.kind === 'set' ? edit.value !== reasoning?.['effort'] : edit?.kind === 'omit' && reasoning?.['effort'] !== undefined;
+  if (!changeModel && !changeEffort) return request;
+  return { ...request, ...(changeModel ? { model } : {}), ...(changeEffort ? { reasoning: applyEffort(reasoning ?? {}, edit) } : {}) };
+};
 const contextOf = (result: { stdout: string | null }): string => {
   if (!result.stdout) return '';
   return String(obj(obj(JSON.parse(result.stdout))?.['hookSpecificOutput'])?.['additionalContext'] ?? '');
@@ -388,10 +398,8 @@ export class CodexPolicy {
       delete session.route; session.rootNativeChanged = true;
     }
     if (session.route?.model && (!codexTargetAllowed(session.route.model, current.router.allowAstra) || !this.catalog.some(m => m.model === session.route!.model && generalCodexModel(m)))) delete session.route;
-    const reasoning = applyEffort(obj(request['reasoning']) ?? {}, session.route?.effortEdit);
-    const selected = { ...request, ...(session.route?.model ? { model: session.route.model } : {}), ...(session.route?.effortEdit && session.route.effortEdit.kind !== 'keep' ? { reasoning } : {}) };
     const first = session.rootRoutes?.get(key); if (first) first.patch = session.route ?? {};
-    return { request: selected };
+    return { request: applyPair(request, session.route) };
   }
   private managedExecution(session: Session, request: Obj, signal: AbortSignal): boolean {
     const receipt = session.managedRoute, patch = session.route;
@@ -460,8 +468,7 @@ export class CodexPolicy {
         providerContextLimit('codex', target) !== null && Buffer.byteLength(JSON.stringify(request)) <= providerContextLimit('codex', target)!) &&
       (selectedEffort === null ? candidate.omitEffort : candidate.efforts.includes(selectedEffort));
     if (!valid) step.patch = {};
-    const reasoning = applyEffort(obj(request['reasoning']) ?? {}, step.patch.effortEdit);
-    return { request: { ...request, ...(step.patch.model ? { model: step.patch.model } : {}), ...(step.patch.effortEdit && step.patch.effortEdit.kind !== 'keep' ? { reasoning } : {}) } };
+    return { request: applyPair(request, step.patch) };
   }
   /** Gate B owns the first inference; each new observed native continuation gets one batched decision. */
   private async workerRequest(session: Session, request: Obj, signal: AbortSignal, billing: CodexBilling): Promise<{ request: Obj }> {
@@ -524,8 +531,7 @@ export class CodexPolicy {
     }
     session.requestKind = 'child_response'; session.route = step.patch;
     session.baseline = { model, effort: nativeEffort };
-    const reasoning = applyEffort(obj(request['reasoning']) ?? {}, step.patch.effortEdit);
-    return { request: { ...request, ...(step.patch.model ? { model: step.patch.model } : {}), ...(step.patch.effortEdit && step.patch.effortEdit.kind !== 'keep' ? { reasoning } : {}) } };
+    return { request: applyPair(request, step.patch) };
   }
   observeNativeCompactSkip(id: string, reason: NativeSkip): CompactReceipt | undefined {
     const prompt = this.sessions.get(id)?.prompt;

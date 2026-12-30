@@ -27,7 +27,7 @@ it.for(['length', 'chunked', 'zstd', 'unknown encoding', 'invalid zstd', 'invali
   try {
     await session.policy.externalHook({ hook_event_name: 'SessionStart', session_id: 's', cwd: root, model: 'native' });
     await session.policy.externalHook({ hook_event_name: 'UserPromptSubmit', session_id: 's', cwd: root, turn_id: 'p', prompt: 'Check this fixture.' });
-    const router = vi.spyOn(session.policy, 'externalRequest').mockImplementation(async (_id, request) => ({ request }));
+    const router = vi.spyOn(session.policy, 'externalRequest');
     if (mode === 'failed transform') router.mockRejectedValueOnce(new Error('PRIVATE failure'));
     const compact = vi.spyOn(session.policy, 'compactRequest');
     const submitted = vi.spyOn(session.policy, 'observeRequest');
@@ -74,11 +74,14 @@ it.for(['length', 'chunked', 'zstd', 'unknown encoding', 'invalid zstd', 'invali
       expect(find('codex_model_request')).toMatchObject({ request_id: requestId, submitted_model: null, submitted_effort: null });
       expect(find('codex_router_response')).toMatchObject({ request_id: requestId, reason: 'request_uninspected', observed_model: 'native', provider_input_tokens: 42 });
     }
-    const next = await fetch(url + '/responses', { method: 'POST', headers: { 'session-id': 's' }, body: '{"model":"native","input":[]}' });
+    const small = Buffer.from('{ "model" : "native", "input": [] }');
+    const followUp = mode === 'zstd' ? zlib.zstdCompressSync(small) : small;
+    const next = await fetch(url + '/responses', { method: 'POST', headers: { 'session-id': 's', ...(mode === 'zstd' ? { 'content-encoding': 'zstd' } : {}) }, body: followUp });
     expect(next.status).toBe(200); await next.text();
     expect(router).toHaveBeenCalledTimes(1);
     expect(submitted).toHaveBeenCalledTimes(1);
     expect(forwarded).toHaveLength(2);
+    expect(forwarded[1]).toMatchObject({ hash: createHash('sha256').update(followUp).digest('hex'), encoding: mode === 'zstd' ? 'zstd' : undefined });
     if (mode === 'failed transform') {
       router.mockRejectedValueOnce(new InterruptedPolicy());
       const interrupted = await fetch(url + '/responses', { method: 'POST', headers: { 'session-id': 's' }, body: '{}' });
