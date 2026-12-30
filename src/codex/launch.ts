@@ -3,11 +3,12 @@ import { createServer, request as httpRequest, type IncomingMessage } from 'node
 import { request as httpsRequest } from 'node:https';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createRequire } from 'node:module';
+import type { Readable } from 'node:stream';
+import { nativeBody, type NativeSkip } from './request-body.js';
 import { resolve } from 'node:path';
 import { WebSocketServer, WebSocket } from 'ws';
 import { CodexRpc } from './rpc.js';
-import { CodexPolicy, type CodexRequestFailure } from './policy.js';
+import { CodexPolicy, InterruptedPolicy, type CodexRequestFailure } from './policy.js';
 import { codexCallerWorkspace } from './workspace.js';
 import { obj, type Obj } from './source.js';
 import type { Env } from '../config.js';
@@ -45,10 +46,10 @@ export interface CodexLaunchOptions {
   bypassHookTrust?: boolean;
   nativeAuth?: boolean;
   profiles?: Record<string, string>;
-  connection?: { token: string; port: number; ready?: () => boolean; restart?: () => void };
+  connection?: { token: string; port: number; ready?: () => boolean; restart?: () => void; draining?: () => boolean };
 }
 /** Official App Server plus local transport. Persistent automatic connection settings are owned by connection.ts. */
-export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ url: string; token: string; policy: CodexPolicy; rpc: CodexRpc; retire: (beforeClose: () => Promise<void>) => Promise<boolean>; close: () => Promise<void> }> => {
+export const startCodexSession = async (options: CodexLaunchOptions) => {
   const token = options.connection?.token ?? randomBytes(32).toString('hex');
   let child: ChildProcessWithoutNullStreams | undefined;
   let rpc: CodexRpc | undefined; let policy: CodexPolicy | undefined; let client: WebSocket | undefined;
@@ -56,8 +57,14 @@ export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ 
   const requests = new Set<ReturnType<typeof httpRequest>>();
   let active = 0;
   let restarting = false;
+  const draining = () => options.connection?.draining?.() === true;
+  // Native hosts cache their endpoint across tool calls, even after config restoration.
+  // Only native session traffic extends the grace period, never MCP health checks.
+  let lastNative = -Infinity;
+  const hasNativeClients = () => Date.now() - lastNative < 60 * 60_000;
+  const idle = () => !restarting && !active && !policy?.hasActiveWorkers();
   const claimIdle = (): boolean => {
-    if (restarting || active || policy?.hasActiveWorkers()) return false;
+    if (!idle()) return false;
     restarting = true; return true;
   };
   const nativePath = (req: IncomingMessage): string | null => {
@@ -72,7 +79,7 @@ export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ 
     const encoded = header.slice(prefix.length);
     const key = Buffer.from(encoded, 'base64url').toString('utf8');
     if (!key || key.length > 8192 || /[\r\n\0]/.test(key) || Buffer.from(key).toString('base64url') !== encoded) return false;
-    policy?.supplyKey(key);
+    if (!draining()) policy?.supplyKey(key);
     return true;
   };
   const server = createServer(async (req, res) => {
@@ -81,23 +88,24 @@ export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ 
       if (options.connection && path === '/restart' && req.method === 'POST') {
         if (!equal(req.headers.authorization, `Bearer ${token}`)) { res.writeHead(401); res.end(); return; }
         // An update must never terminate an inference or a worker between tool calls.
-        if (!claimIdle()) { res.writeHead(409); res.end(); return; }
+        if (draining() || (hasNativeClients() && policy?.hasActiveNativeTurn()) || !claimIdle()) { res.writeHead(409); res.end(); return; }
         res.writeHead(204); res.end(); setTimeout(() => options.connection?.restart?.(), 20); return;
       }
       if (options.connection && path === '/credentials' && req.method === 'POST') {
         const header = typeof req.headers.authorization === 'string' ? req.headers.authorization : '';
         const first = `Bearer ${token}.`;
         if (!equal(header.slice(0, first.length), first)) { res.writeHead(401); res.end(); return; }
+        if (draining()) { res.writeHead(503); res.end(); return; }
         const key = Buffer.from(header.slice(first.length), 'base64url').toString('utf8');
         if (key.length > 8192 || !key || /[\r\n\0]/.test(key)) { res.writeHead(400); res.end(); return; }
         policy?.supplyKey(key); res.writeHead(204); res.end(); return;
       }
       if (options.connection && equal(req.headers.authorization, `Bearer ${token}`) && path === '/health' && req.method === 'GET') {
-        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify({ ready: options.connection.ready?.() ?? !!policy })); return;
+        res.writeHead(200, { 'content-type': 'application/json' }); res.end(JSON.stringify(draining() ? { ready: false, draining: true } : { ready: options.connection.ready?.() ?? !!policy })); return;
       }
       if (options.connection && path === '/agent' && req.method === 'POST') {
         if (!localAuth(req.headers.authorization)) { res.writeHead(401); res.end(); return; }
-        if (restarting) { res.writeHead(503); res.end(); return; }
+        if (restarting || draining()) { res.writeHead(503); res.end(); return; }
         active++; res.once('close', () => { active--; });
         const input = obj(JSON.parse((await body(req, 2 * 1024 * 1024)).toString('utf8')));
         res.once('close', () => { if (!res.writableEnded && input) policy?.cancelCaller(input['meta']); });
@@ -107,6 +115,7 @@ export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ 
       }
       if (req.url === '/hook' && req.method === 'POST') {
         if (!localAuth(req.headers.authorization)) { res.writeHead(401); res.end(); return; }
+        if (draining()) { req.resume(); res.writeHead(200, { 'content-type': 'application/json' }); res.end('{}'); return; }
         if (restarting) { res.writeHead(503); res.end(); return; }
         active++; res.once('close', () => { active--; });
         const input = obj(JSON.parse((await body(req, 2 * 1024 * 1024)).toString('utf8')));
@@ -126,13 +135,12 @@ export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ 
       if (!/^\/(responses(?:\/compact)?|models)(?:\?.*)?$/.test(req.url ?? '') || !['GET', 'POST'].includes(req.method ?? '')) { res.writeHead(404); res.end(); return; }
       active++;
       res.once('close', () => { active--; });
-      const raw = await body(req, 32 * 1024 * 1024);
-      let decoded = raw;
-      if (req.headers['content-encoding'] === 'zstd') decoded = (createRequire(import.meta.url)('node:zlib') as { zstdDecompressSync: (b: Buffer, o: { maxOutputLength: number }) => Buffer }).zstdDecompressSync(raw, { maxOutputLength: 32 * 1024 * 1024 });
-      const sessionId = policy?.requestSession(req.headers['x-codex-turn-metadata'], req.headers['session-id']) ?? null;
+      const sessionId = draining() ? null : policy?.requestSession(req.headers['x-codex-turn-metadata'], req.headers['session-id']) ?? null;
       const configured = options.env['JEV_CODEX_UPSTREAM'];
       const account = req.headers['chatgpt-account-id'];
-      let payload = raw;
+      let payload: Buffer | Readable = req;
+      let skipped: NativeSkip | undefined;
+      let submittedInput: Obj | undefined;
       let modified = false;
       let compact: CompactReceipt | undefined;
       let routedInput: Obj | undefined;
@@ -141,21 +149,36 @@ export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ 
       const nativeCompact = req.method === 'POST' && (route === '/responses/compact' || route === '/responses' && compactionRequest(req.headers['x-codex-turn-metadata']));
       if (req.method === 'POST' && (route === '/responses' || route === '/responses/compact')) {
         // Hook trust is the root's; a native child request is checked against the root it was sent for.
-        const trusted = sessionId ?? policy?.requestSession(undefined, req.headers['session-id']);
-        if ((!trusted || !policy?.hooksReady(trusted)) && !options.connection) { res.writeHead(412); res.end('Trust the installed Jev Gate hooks in Codex /hooks before starting a managed session.'); return; }
-        if (sessionId && policy) {
-          let parsed = obj(JSON.parse(decoded.toString('utf8'))) ?? {};
-          nativeInput = parsed;
-          const cancelled = new AbortController(); res.once('close', () => { if (!res.writableEnded) cancelled.abort(); });
-          if (route === '/responses' && !nativeCompact) {
-            const selected = await policy.externalRequest(sessionId, parsed, cancelled.signal, req.headers['originator'], codexBilling(configured, account));
-            routedInput = selected.request;
-            parsed = routedExecution(parsed, selected.request, selected.preRouted);
-            guidance = parsed !== selected.request;
+        if (options.connection) {
+          if (sessionId || req.headers['session-id'] || req.headers['x-codex-turn-metadata']) {
+            res.once('close', () => { lastNative = Date.now(); });
           }
-          const prepared = await policy.compactRequest(sessionId, parsed, cancelled.signal, nativeCompact ? 'native' : 'inference', codexBilling(configured, account), nativeInput);
-          compact = prepared.receipt;
-          if (prepared.request !== parsed || !nativeCompact) { payload = Buffer.from(JSON.stringify(prepared.request)); modified = true; }
+        } else {
+          const trusted = sessionId ?? policy?.requestSession(undefined, req.headers['session-id']);
+          if (!trusted || !policy?.hooksReady(trusted)) { res.writeHead(412); res.end('Trust the installed Jev Gate hooks in Codex /hooks before starting a managed session.'); return; }
+        }
+        if (sessionId && policy) {
+          const input = await nativeBody(req);
+          payload = input.payload;
+          if ('reason' in input) skipped = input.reason;
+          else try {
+            let parsed = nativeInput = input.request;
+            const cancelled = new AbortController(); res.once('close', () => { if (!res.writableEnded) cancelled.abort(); });
+            if (!nativeCompact) {
+              const selected = await policy.externalRequest(sessionId, parsed, cancelled.signal, req.headers['originator'], codexBilling(configured, account));
+              routedInput = selected.request;
+              parsed = routedExecution(parsed, selected.request, selected.preRouted);
+              guidance = parsed !== selected.request;
+            }
+            const prepared = await policy.compactRequest(sessionId, parsed, cancelled.signal, nativeCompact ? 'native' : 'inference', codexBilling(configured, account), nativeInput);
+            if (prepared.request !== nativeInput) { payload = Buffer.from(JSON.stringify(prepared.request)); modified = true; }
+            compact = prepared.receipt;
+            submittedInput = prepared.request;
+          } catch (error) {
+            if (error instanceof InterruptedPolicy) { res.writeHead(409); res.end(); return; }
+            // Optional transformations must never prevent the original native call.
+            skipped = 'request_transform_failed';
+          }
         }
       }
       // Authorization goes only to the fixed native OpenAI endpoints, or the explicit owner's compatible endpoint.
@@ -165,6 +188,7 @@ export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ 
       base.pathname = base.pathname.replace(/\/$/, '') + req.url!.split('?')[0]; base.search = req.url!.includes('?') ? req.url!.slice(req.url!.indexOf('?')) : '';
       const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !proxyHeaders.has(k)));
       if (modified) delete headers['content-encoding'];
+      else if (req.headers['content-length'] !== undefined) headers['content-length'] = req.headers['content-length'];
       if (routing) {
         delete headers['x-openai-account-routing-override'];
         if (routing.override !== 'NO_CONSTRAINT') headers['x-openai-account-routing-override'] = routing.override;
@@ -253,11 +277,25 @@ export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ 
           upstream.destroy();
         }
       });
-      if (!nativeCompact && req.method === 'POST' && route === '/responses' && sessionId && policy) {
-        try { submitted = policy.observeRequest(sessionId, obj(JSON.parse((modified ? payload : decoded).toString('utf8'))) ?? {}, codexBilling(configured, account), routedInput, nativeInput ? { native: nativeInput, guidance, ...(compact ? { compact } : {}) } : undefined); } catch { /* Observation does not block sending. */ }
+      if (sessionId && policy) {
+        try {
+          if (skipped && nativeCompact) compact = policy.observeNativeCompactSkip(sessionId, skipped);
+          else if (skipped) submitted = policy.observePassthrough(sessionId, skipped, codexBilling(configured, account));
+          else if (submittedInput && nativeInput && !nativeCompact) submitted = policy.observeRequest(sessionId, submittedInput, codexBilling(configured, account), routedInput, { native: nativeInput, guidance, ...(compact ? { compact } : {}) });
+        } catch { /* Observation does not block sending. */ }
       }
       if (sessionId && compact && (nativeCompact || compact.applied)) { const receipt = compact; upstream.once('finish', () => policy?.recordCompact(sessionId, receipt, 'submitted', { model_request_id: submitted?.requestId ?? null, sent: true })); }
-      upstream.end(payload);
+      if (Buffer.isBuffer(payload)) upstream.end(payload);
+      else {
+        const source = payload;
+        source.once('error', () => upstream.destroy(new Error('native upload interrupted')));
+        upstream.once('close', () => {
+          source.unpipe(upstream);
+          if (source !== req) source.destroy();
+          if (!req.complete && !req.destroyed) req.resume();
+        });
+        source.pipe(upstream);
+      }
     } catch { if (!res.headersSent) { res.writeHead(502); res.end(); } else res.destroy(); }
   });
   const ws = new WebSocketServer({ noServer: true, maxPayload: 16 * 1024 * 1024 });
@@ -311,7 +349,7 @@ export const startCodexSession = async (options: CodexLaunchOptions): Promise<{ 
       await rpc.request('initialize', { clientInfo: { name: 'jev-gate-native-connection', version: '0.8.0' }, capabilities: { experimentalApi: true } });
       rpc.send({ method: 'initialized' }); await policy.initialize();
     }
-    return { url: `ws://127.0.0.1:${address.port}`, token, policy, rpc, retire, close };
+    return { url: `ws://127.0.0.1:${address.port}`, token, policy, rpc, idle, hasNativeClients, retire, close };
   } catch (error) { await close(); throw error; }
 };
 

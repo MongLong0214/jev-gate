@@ -365,7 +365,7 @@ export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
       }
       const skipped = phase('codex_router_skipped');
       const reasons = ['pinned', 'disabled', 'router_disabled', 'key_missing', 'no_alternative', 'configuration_update_native_history',
-        'configuration_update_unsupported_target', 'configuration_update_replay_unavailable'];
+        'configuration_update_unsupported_target', 'configuration_update_replay_unavailable', 'request_inspection_limit', 'request_unreadable', 'request_transform_failed'];
       const summary = reasons.map(reason => [reason, skipped.filter(r => r['reason'] === reason).length] as const)
         .filter(([, n]) => n > 0).map(([reason, n]) => `${reason} ${n}`).join(', ');
       const updates = codexApplied.filter(r => r['effort_resolution'] === 'configuration_update').length;
