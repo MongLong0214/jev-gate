@@ -10,8 +10,8 @@
       "name": "jev-gate",
       "source": {
         "source": "archive",
-        "url": "https://github.com/MongLong0214/jev-gate/releases/download/v0.8.93/jev-gate-0.8.93.zip",
-        "sha256": "aac4b6929eb15a5fbcac3f69b991728c4c2481595d7dac6e4696ab7a8a7424ee"
+        "url": "https://github.com/MongLong0214/jev-gate/releases/download/v0.8.94/jev-gate-0.8.94.zip",
+        "sha256": "75cef317aa7e7d9fdeb99721863902e197e70c3c21c71d8177e64be489b3b6e5"
       },
       "displayName": "Jev Gate",
       "description": "Extractive compaction, a Jev effort and model router, and an orchestration gate, in one install. Gate, Compact, and the Router are on by default, and each of those three has a switch. Needs Node 22. A TypeSafe key is separate from a Claude login. The plugin configures Function Hooks automatically for compaction and routing.",

@@ -33,3 +33,20 @@ Does the Router lower the bill of task turns that start in an already deep Opus 
 - Subagents, model switches, Gate and Compact were not exercised.
 - Costs are the host's API-equivalent figures at list prices, not a subscription's quota.
 - The measured build is commit `6814f07`, not the released one: the plan recorded that commit before any cell ran, and the measured copy of `mods/router/hooks/router.ts` has its blob (`a17a73212b55`). It also carried a measurement that would run one lowered turn in ten unrouted after ten recorded turns; each cell started from an empty state directory, so every turn here was routed (the `holdout` line of the plan). That measurement was removed before release. The released build also differs in what follows a compaction or a pin set mid-turn on a session resumed on another model, and it does not carry a cache lifetime to a response that states none; none of these changed a decision in these cells (every switch was held either way). See the release check below.
+
+## Release check
+
+The six pairs measured `6814f07`. The same plan was run for two more pairs on the candidate sent to the last review (`379c0d2`) and again on the code as released (`857f94e`). Each was planned as a check: no test of its own, reported whatever it showed, and never pooled with the six pairs.
+
+| Build | Pair | OFF | ON | Change | Output tokens |
+| --- | --- | --- | --- | --- | --- |
+| `379c0d2` | 1 | $0.876 | $0.706 | -19.4% | 15,735 → 11,382 |
+| `379c0d2` | 2 | $0.808 | $0.684 | -15.3% | 16,038 → 10,490 |
+| `857f94e` | 1 | $0.806 | $0.660 | -18.2% | 15,569 → 11,179 |
+| `857f94e` | 2 | $0.838 | $0.658 | -21.4% | 15,926 → 10,901 |
+
+- Pooled: -17.4% on `379c0d2`, -19.8% on `857f94e`. ON was cheaper in each of the four pairs. Two pairs carry no significance by themselves.
+- Every task passed its checker and `npm test` in all eight cells. The Router did what it did in the six pairs: each task turn on Opus 5.6 at `medium`, every proposed model switch held.
+- The first launch of the first check pointed the host at a directory holding only the packed archive, so no plugin would have loaded; it was stopped after 25 seconds, before any turn returned, and launched again on the same plan. No cell with a result was discarded.
+- The two checks cost $7.11 and $7.09.
+

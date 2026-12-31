@@ -1,0 +1,63 @@
+{
+  "scope": "Two pairs each on the candidate sent to the last review and on the code as released. Same plan as summary.json; planned as checks with no test, never pooled with the six pairs.",
+  "checks": [
+    {
+      "build": "379c0d24a4715a078e535daf591ccbc276ba65a2",
+      "planned_pairs": 2,
+      "complete_pairs": 2,
+      "pairs": [
+        {
+          "off_usd": 0.876,
+          "on_usd": 0.706,
+          "change_pct": -19.4,
+          "output_tokens": [
+            15735,
+            11382
+          ]
+        },
+        {
+          "off_usd": 0.808,
+          "on_usd": 0.684,
+          "change_pct": -15.3,
+          "output_tokens": [
+            16038,
+            10490
+          ]
+        }
+      ],
+      "pooled_change_pct": -17.4,
+      "quality": "3/3 in each of 4 cells",
+      "spend_usd": 7.11,
+      "note": "first launch stopped after 25 s (plugin directory held only the archive); relaunched on the same plan"
+    },
+    {
+      "build": "857f94e9c7a745b91c5d7f28108fff97ed0877d9",
+      "planned_pairs": 2,
+      "complete_pairs": 2,
+      "pairs": [
+        {
+          "off_usd": 0.806,
+          "on_usd": 0.66,
+          "change_pct": -18.2,
+          "output_tokens": [
+            15569,
+            11179
+          ]
+        },
+        {
+          "off_usd": 0.838,
+          "on_usd": 0.658,
+          "change_pct": -21.4,
+          "output_tokens": [
+            15926,
+            10901
+          ]
+        }
+      ],
+      "pooled_change_pct": -19.8,
+      "quality": "3/3 in each of 4 cells",
+      "spend_usd": 7.09
+    }
+  ],
+  "routing": "ON: each task turn on claude-opus-5-6 at medium; every proposed model switch held (cost_hold); 3 Jev calls per cell"
+}

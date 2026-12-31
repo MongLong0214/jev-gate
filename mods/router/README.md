@@ -115,7 +115,7 @@ These are limits of the set, not caveats to skip:
 
 ### Measured saving
 
-A controlled run is in `bench/results/router-proof-2026-12-31/`: six OFF/ON pairs of three fixture tasks after a priming turn, in an Opus 5.6 xhigh session on Claude Code 2.1.358, Gate and Compact off in both arms. Task-turn cost was 21.7% lower with the Router on (95% interval 17.9% to 25.2%, lower in six of six pairs), with every task check passing in both arms. The Router lowered effort and held every model switch. This is a fixture result on one machine at list prices; the saving on real work is not measured.
+A controlled run is in `bench/results/router-proof-2026-12-31/`: six OFF/ON pairs of three fixture tasks after a priming turn, in an Opus 5.6 xhigh session on Claude Code 2.1.358, Gate and Compact off in both arms. Task-turn cost was 21.7% lower with the Router on (95% interval 17.9% to 25.2%, lower in six of six pairs), with every task check passing in both arms. The Router lowered effort and held every model switch. Two more pairs on the code as released gave -18.2% and -21.4%. This is a fixture result on one machine at list prices; the saving on real work is not measured.
 
 ### Credits
 

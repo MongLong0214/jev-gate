@@ -73,6 +73,21 @@ Jev Gate fixes the allocation, not the work. **Jev judges each turn; code applie
 
 > **Read this before quoting a number.** This is a **pilot: one pair per task**. It shows a direction, not a guarantee. Session-to-session variance can be large, and savings depend on your tasks, settings and host. A multi-pair run is planned. [Method, per-cell data and deviations →](https://github.com/MongLong0214/jev-gate/tree/main/bench/results/long-session-pilot-2026-10-12)
 
+### Router alone, in a deep session — measured
+
+A narrower run isolates the Router: Gate and Compact are off in both arms, so the only difference is model and effort routing.
+
+| | Router off | Router on | Change |
+| --- | ---: | ---: | ---: |
+| **Task-turn cost** (host-reported, incl. Jev requests) | $5.149 | **$4.031** | **−21.7%** |
+| **Output tokens** | 95,012 | **63,757** | **−32.9%** |
+| **Task wall time** | 791 s | **500 s** | **−36.8%** |
+| **Quality** (frozen checker and `npm test`, 18 task runs per arm) | 18 | **18** | **same** |
+
+Six OFF/ON pairs, each one Claude Code 2.1.358 session on `claude-opus-5-6` at `xhigh`: a priming turn that embeds four source files, then three fixture tasks with frozen checkers. The Router was cheaper in six of six pairs (exact sign test p = 0.016; 95% interval of the change −25.2% to −17.9%). The plan, the outcome and the test were written before any cell ran, and no cell was left out or rerun. The saving is effort alone: every task turn ran on Opus 5.6 at `medium`, and every model switch the Router proposed was held for its cache cost. The six pairs ran on a pre-release build; two more pairs on the code released as v0.8.94 gave −18.2% and −21.4%.
+
+> **Limits.** Fixture tasks with long, clear specifications, on one machine and one day, at list prices. The priming turn is not routed, so a whole session fell by 9.9%. Subagents, model switches, Gate and Compact were not exercised. The saving on everyday work is not this number and has not been measured. [Method and per-pair data →](https://github.com/MongLong0214/jev-gate/tree/main/bench/results/router-proof-2026-12-31)
+
 ## How it works
 
 1. **Gate** reads a new request and decides whether to answer directly or hand the whole request to one background worker.
@@ -151,7 +166,7 @@ Simple lookup and mechanical worker tasks prefer current Haiku in Claude or curr
 
 Every PR runs the `models` CI job against the official Claude model/effort documentation, Claude Code changelog, and OpenAI Codex catalog. Stale Claude facts fail CI and produce a `model-update-<PR>` patch artifact (`git apply model-update.patch`); unknown schemas, missing metadata, changed Codex roles or unsupported effort levels also fail. `npm run models:check` checks locally; `npm run models:update` updates the existing Claude fact table, keeps the version before the newest served, retires older ones and requires a verified host release for new IDs. Codex uses the account's live catalog; CI exercises the same production selectors against the official public catalog. Review changes and run the normal checks before merging. This check runs on PRs only and does not publish a release.
 
-“Do not edit” constrains work. “Do not delegate” keeps it in the main session. Neither pins a model or effort. An explicit instruction to keep a model or effort, and host pins, remain authoritative; text asking for a cheaper model or claiming routing is already decided does not move it (use `/model`). Router also considers observed cache usage; a proposal can be held to preserve a useful cache. [Model, cache, and pin behavior](mods/router/README.md).
+“Do not edit” constrains work. “Do not delegate” keeps it in the main session. Neither pins a model or effort. An explicit instruction to keep a model or effort, and host pins, remain authoritative; text asking for a cheaper model or claiming routing is already decided does not move it (use `/model`). Router also considers observed cache usage; a proposal can be held to preserve a useful cache. A held model switch stays held through a compaction: the turn continues on the baseline model at the effort it started with, because a switch there makes the baseline write the whole context again on the next turn. [Model, cache, and pin behavior](mods/router/README.md).
 
 ## Read the live dashboard
 
