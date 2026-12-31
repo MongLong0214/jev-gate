@@ -4,7 +4,6 @@ import { codexFailureReason, verdictReason } from './worker-record.js';
 import type { Env } from './config.js';
 import { readTraceRecords, type TraceDirectoryReader, type TraceCache } from './explain.js';
 import { readLiveness } from './liveness.js';
-import { readEffectLedger } from './router-effect-store.js';
 import { buildOperations, traceFeature, type ModRecord, type OperationStep, type OperationsView } from './operations.js';
 import type { Host } from './host-support.js';
 import { looksSecret } from './outbound-text.js';
@@ -591,7 +590,6 @@ export const loadActivity = (opts: { traceDir: string | null; traceDirs?: readon
   events.sort((a, b) => b.at.localeCompare(a.at));
   const now = opts.now ?? new Date();
   const liveness = opts.host === 'codex' ? null : readLiveness(opts.env);
-  const effect = opts.host === 'codex' ? null : readEffectLedger(traceDirs.find(source => source.host === 'claude')?.dir);
   const host = opts.host ?? (hosts.size > 1 ? 'mixed' : hosts.has('codex') ? 'codex' : 'claude');
   let credit: ActivitySnapshot['credit'] = { exhausted: false, at: null };
   if (assessed?.rec['assessment'] === 'payment_required') credit = { exhausted: true, at: assessed.at };
@@ -606,14 +604,14 @@ export const loadActivity = (opts: { traceDir: string | null; traceDirs?: readon
   };
   // The day summary rescans every record of the day: in a real 48 h history it was two thirds of each dashboard rebuild.
   // While records stream in, a dashboard reuses it for up to CHECKS_MS, then computes it once more (`due`).
-  const memo = opts.checks, settings = `${recording}|${keyPresent}|${JSON.stringify(effect)}`;
+  const memo = opts.checks, settings = `${recording}|${keyPresent}`;
   const fresh = !memo || memo.settings !== settings || now.getTime() - memo.at >= CHECKS_MS || now.getTime() >= memo.edge;
   if (memo) { if (fresh) Object.assign(memo, { at: now.getTime(), settings, checks: {}, due: Infinity }); else memo.due = memo.at + CHECKS_MS; }
   const checksOf = (only?: Host): ActivityCheck[] => {
     const kept = !fresh ? memo?.checks[only ?? 'all'] : undefined;
     if (kept) return kept;
     const value = activityChecks({ traces: only ? { [only]: traces[only] } : traces,
-      now: now.getTime(), installed: null, recording, keyPresent, codexOwner: null, liveness: only === 'codex' ? null : liveness, effect: only === 'codex' ? null : effect });
+      now: now.getTime(), installed: null, recording, keyPresent, codexOwner: null, liveness: only === 'codex' ? null : liveness });
     if (memo) memo.checks[only ?? 'all'] = value;
     return value;
   };

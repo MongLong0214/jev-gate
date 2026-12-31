@@ -1,4 +1,3 @@
-import { addWarmupTurn, heldOut, HOLDOUT_AFTER, type EffectLedger } from '../../src/router-effect.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1975,127 +1974,15 @@ describe('root effort and the prompt cache', () => {
       expect(n.calls.map(c => c.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5']);
     });
   });
-  // Routing records cannot show a saving: lowered turns are the ones judged easy. One in ten runs unrouted to compare with.
-  describe('a lowered turn measured against held-out ones', () => {
-    const ids = Array.from({ length: 400 }, (_, i) => `turn-${i}`), HELD = ids.find(heldOut)!, APPLIED = ids.filter(id => !heldOut(id));
-    const PAIR = 'claude-opus-5-5:xhigh>low', EACH = (10 * 4 + 90_000 * 0.2 + 1000 * 8 + 200 * 20) / 1e6;
-    const USED = { input_tokens: 10, output_tokens: 200, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 1000, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 } };
-    const { cache_creation: _split, ...SILENT } = USED;
-    const warm = (turns: number): EffectLedger | null => { let l: EffectLedger | null = null; for (let i = 0; i < turns; i++) l = addWarmupTurn(l, 'earlier'); return l; };
-    type Reply = Record<string, unknown> | 'throw';
-    /** One process: each turn sends a request per reply. The ledger is a value the engine's load returns and its save replaces. */
-    const world = (start: unknown, over: { load?: () => Promise<unknown>; save?: (next: EffectLedger) => Promise<void> } = {}) => {
-      const router = createRouter(configOf(EFFORT_ONLY));
-      const f = fakeEngine({ respond: answering({ ...CLEAR, effort: ['low', .95] }) });
-      const state = { ledger: start, saves: 0 };
-      f.engine.loadEffect = over.load ?? (async () => state.ledger);
-      f.engine.saveEffect = over.save ?? (async next => { state.ledger = next; state.saves++; });
-      const turn = async (turnId: string, replies: Reply[] = [USED, USED], steps: Array<Partial<TurnStepEvent>> = []) => {
-        const calls: TurnStepEvent[] = [];
-        const next = Object.assign(async function* (e: TurnStepEvent): AsyncGenerator<string, { usage: { model: string } }> {
-          calls.push(e); yield 'chunk';
-          const reply = replies[calls.length - 1]!;
-          if (reply === 'throw') throw new Error('stream failed');
-          return { usage: { ...reply, model: e.model } };
-        }, { signal: new AbortController().signal });
-        router.turnStart({ turnId, text: TEXT });
-        for (const index of replies.keys()) await drain(router.turnStep(f.engine, step({ turnId, index, effort: 'xhigh', ...steps[index] }), next)).catch(() => undefined);
-        router.turnComplete({ turnId, reason: 'answer' }, f.engine); await router.saved(f.engine);
-        return { efforts: calls.map(c => c.effort), root: f.logs.filter(l => l.event === 'root').at(-1), effect: f.logs.filter(l => l.event === 'turn_effect' && l.turn === turnId) };
-      };
-      return { turn, state, sums: () => (state.ledger as EffectLedger | null)?.strata[PAIR] };
-    };
-    it('runs a held-out turn unrouted and records what it cost', async () => {
-      const w = world(warm(HOLDOUT_AFTER)), r = await w.turn(HELD);
-      expect(r.efforts).toEqual(['xhigh', 'xhigh']);
-      expect(r.root).toMatchObject({ effect_arm: 'holdout', patch: {}, holdout_patch: { effort: 'low' }, reasons: { model: 'holdout', effort: 'holdout' } });
-      expect(r.effect).toEqual([{ event: 'turn_effect', scope: 'root', turn: HELD, arm: 'holdout', stratum: PAIR, requests: 2, output: 400, usd: expect.any(Number) }]);
-      expect(w.sums()).toMatchObject({ applied: { turns: 0 }, holdout: { turns: 1, requests: 2, output: 400 } });
-      expect(w.sums()!.holdout.usd).toBeCloseTo(2 * EACH);
-    });
-    it('lowers every other turn and records it in the applied group', async () => {
-      const w = world(warm(HOLDOUT_AFTER)), r = await w.turn(APPLIED[0]!);
-      expect(r.efforts).toEqual(['low', 'low']);
-      expect(r.root).toMatchObject({ effect_arm: 'applied', patch: { effort: 'low' } }); expect(r.root).not.toHaveProperty('holdout_patch');
-      expect(r.effect).toMatchObject([{ arm: 'applied', requests: 2 }]);
-      expect(w.sums()).toMatchObject({ applied: { turns: 1, requests: 2 }, holdout: { turns: 0 } });
-    });
-    // 310 turns of one cost once read as a saving or a loss by what the first ten, which no draw could hold out, had cost.
-    it('counts the turns before holding out begins and compares none of them', async () => {
-      const w = world(null);
-      for (let i = 0; i < HOLDOUT_AFTER; i++) {
-        const r = await w.turn(i === 3 ? HELD : APPLIED[i]!);
-        expect(r.efforts).toEqual(['low', 'low']); expect(r.root).not.toHaveProperty('effect_arm'); expect(r.effect).toEqual([]);
-        expect(w.state.ledger).toMatchObject({ version: 1, warmup: i + 1, strata: {} });
-      }
-      expect((await w.turn(HELD)).efforts).toEqual(['xhigh', 'xhigh']);
-      expect(w.sums()).toMatchObject({ applied: { turns: 0 }, holdout: { turns: 1 } });
-    });
-    it('never begins holding out on turns it could not record', async () => {
-      const w = world(null, { save: async () => { throw new Error('disk full'); } });
-      for (let i = 0; i < HOLDOUT_AFTER + 2; i++) await w.turn(APPLIED[i]!);
-      const r = await w.turn(HELD);
-      expect(r.efforts).toEqual(['low', 'low']); expect(r.root).not.toHaveProperty('effect_arm');
-    });
-    it.each([
-      ['recording is off or the file cannot be read', async () => { throw new Error('measurement unavailable'); }],
-      ['the file holds another version', async () => ({ version: 2, since: 'x', warmup: HOLDOUT_AFTER, strata: {} })],
-      ['the file holds sums no priced turns leave', async () => ({ version: 1, since: 'x', warmup: HOLDOUT_AFTER, strata: { [PAIR]: { applied: { turns: 30, requests: 0, output: 0, usd: 18, usdSquares: 0 }, holdout: { turns: 30, requests: 0, output: 0, usd: 36, usdSquares: 0 } } } })],
-    ])('measures nothing and replaces nothing where %s', async (_name, load) => {
-      const w = world(null, { load, save: async () => { throw new Error('unexpected save'); } });
-      const r = await w.turn(HELD);
-      expect(r.efforts).toEqual(['low', 'low']); expect(r.root).not.toHaveProperty('effect_arm'); expect(r.effect).toEqual([]); expect(w.state.saves).toBe(0);
-    });
-    it('prices a response that states no cache lifetime at the one lifetime its model wrote at before', async () => {
-      const w = world(warm(HOLDOUT_AFTER)), r = await w.turn(APPLIED[0]!, [USED, SILENT]);
-      expect(r.effect).toMatchObject([{ requests: 2 }]); expect(w.sums()!.applied.usd).toBeCloseTo(2 * EACH);
-    });
-    it.each<[string, Reply[]]>([
-      ['its first response states no cache lifetime', [SILENT, USED]],
-      ['an earlier response wrote at both lifetimes', [{ ...USED, cache_creation: { ephemeral_5m_input_tokens: 1, ephemeral_1h_input_tokens: 999 } }, SILENT]],
-      ['a response states part of its writes', [USED, { ...USED, cache_creation: { ephemeral_1h_input_tokens: 1 } }]],
-      ['a request fails after another answered', [USED, 'throw']],
-      ['a request fails and its retry answers', [USED, 'throw', USED]],
-    ])('leaves out of both groups a turn where %s', async (_name, replies) => {
-      const w = world(warm(HOLDOUT_AFTER)), r = await w.turn(APPLIED[0]!, replies);
-      expect(r.root).toMatchObject({ effect_arm: 'applied' }); expect(r.effect).toEqual([]); expect(w.sums()).toBeUndefined(); expect(w.state.saves).toBe(0);
-    });
-    it.each([
-      ['applied', APPLIED[0]!, [{}, { model: 'claude-sonnet-5-5' }]],
-      ['holdout', HELD, [{}, { model: 'claude-sonnet-5-5' }]],
-      ['holdout', HELD, [{}, { effort: 'high' as const }]],
-    ])('leaves out an %s turn with a request outside the pair it is recorded under', async (_arm, turnId, steps) => {
-      const w = world(warm(HOLDOUT_AFTER)), r = await w.turn(turnId, [USED, USED], steps);
-      expect(r.effect).toEqual([]); expect(w.sums()).toBeUndefined();
-    });
-    it('measures no turn whose effort it does not lower', async () => {
-      const router = createRouter(configOf(EFFORT_ONLY));
-      const f = fakeEngine({ respond: answering({ ...CLEAR, effort: ['xhigh', .95] }) });
-      f.engine.loadEffect = async () => warm(HOLDOUT_AFTER); f.engine.saveEffect = async () => { throw new Error('unexpected save'); };
-      router.turnStart({ turnId: HELD, text: TEXT });
-      const n = streamNext<TurnStepEvent>(e => e.model, USED);
-      await drain(router.turnStep(f.engine, step({ turnId: HELD, effort: 'medium' }), n.next));
-      router.turnComplete({ turnId: HELD, reason: 'answer' }, f.engine); await router.saved(f.engine);
-      expect(f.logs.find(l => l.event === 'root')).not.toHaveProperty('effect_arm');
-      expect(f.logs.filter(l => l.event === 'turn_effect')).toEqual([]);
-    });
-    it('does not hold the end of a session on a ledger write that never returns', async () => {
-      const router = createRouter(configOf(EFFORT_ONLY)), f = fakeEngine({ respond: answering({ ...CLEAR, effort: ['low', .95] }) });
-      f.engine.loadEffect = async () => warm(HOLDOUT_AFTER); f.engine.saveEffect = () => new Promise<void>(() => undefined);
-      router.turnStart({ turnId: APPLIED[0]!, text: TEXT });
-      const n = streamNext<TurnStepEvent>(e => e.model, USED);
-      await drain(router.turnStep(f.engine, step({ turnId: APPLIED[0]!, effort: 'xhigh' }), n.next));
-      router.turnComplete({ turnId: APPLIED[0]!, reason: 'answer' }, f.engine);
-      const done = router.saved(f.engine).then(() => 'ended');
-      await Promise.resolve(); f.expire();
-      expect(await done).toBe('ended');
-    });
-  });
   // 2026-12-28..31: a turn's last response reached the transcript after the hook returned, so all 105 root decisions priced an unknown lifetime.
   it.each([
     { name: 'keeps the lifetime its model showed earlier in the context', first: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }, cache: 'warm', ttl: 3_600_000, reason: 'cost_hold' },
     { name: 'stays unknown where the model showed none', first: undefined, cache: 'unknown', ttl: null, reason: 'cost_unknown_hold' },
-  ])('a response that states no cache lifetime $name', async ({ first, cache, ttl, reason }) => {
+    // One lifetime is carried only while every response that wrote stated all of its writes at it.
+    { name: 'stays unknown once a response wrote at both lifetimes', first: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }, then: { ephemeral_5m_input_tokens: 500, ephemeral_1h_input_tokens: 500 }, cache: 'unknown', ttl: null, reason: 'cost_unknown_hold' },
+    { name: 'stays unknown once a response stated only part of its writes', first: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 }, then: { ephemeral_1h_input_tokens: 1 }, cache: 'unknown', ttl: null, reason: 'cost_unknown_hold' },
+    { name: 'stays unknown once a response wrote at another lifetime', first: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }, then: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 }, cache: 'unknown', ttl: null, reason: 'cost_unknown_hold' },
+  ] as Array<{ name: string; first?: Record<string, number>; then?: Record<string, number>; cache: string; ttl: number | null; reason: string }>)('a response that states no cache lifetime $name', async ({ first, then, cache, ttl, reason }) => {
     let tier = 'deep'; const router = createRouter(configOf(MODEL_ONLY), SWITCHES);
     const f = fakeEngine({ respond: req => answering({ ...CLEAR, tier: [tier, .99] })(req) });
     const counts = { input_tokens: 0, output_tokens: 100, cache_read_input_tokens: 99000, cache_creation_input_tokens: 1000 };
@@ -2104,6 +1991,7 @@ describe('root effort and the prompt cache', () => {
       await drain(router.turnStep(f.engine, step({ turnId: id, model: 'claude-opus-5-5' }), streamNext<TurnStepEvent>(undefined, usage).next)); router.turnComplete({ turnId: id });
     };
     await turn('stated', first ? { ...counts, cache_creation: first } : counts);
+    if (then) await turn('then', { ...counts, cache_creation: then });
     await turn('unstated', counts);
     f.clock.ms += 600_000; tier = 'standard';
     await turn('priced', counts);
@@ -3446,12 +3334,48 @@ describe('root baseline across a resume', () => {
       : expect.objectContaining({ reason: 'shorter_request', request_messages: 39, stored_messages: 44, transcript: 3, stored_transcript: 11 }));
   });
 
+  // A reset once cancelled the signal the return to the session's own pair runs under: the rest of the turn went out on the drifted pair.
+  it.each([
+    ['a held downgrade', answering({ ...CLEAR, tier: ['fast', 0.99], effort: ['low', 0.99] }), 'low'],
+    ['a failed assessment', FAIL, 'xhigh'],
+  ] as const)('keeps a resumed drift on the native model through a context reset after %s', async (_, respond, effort) => {
+    const { router, f } = processOf(DRIFTED(), respond);
+    router.turnStart({ turnId: 't1', text: TEXT });
+    const n = streamNext<TurnStepEvent>(undefined, COUNTS);
+    for (const [index, messageCount] of [[0, 40], [1, 42], [2, 5], [3, 7]] as const) await drain(router.turnStep(f.engine, { turnId: 't1', index, model: 'claude-haiku-5-5', effort: 'medium', messageCount }, n.next));
+    expect(f.logs).toContainEqual(expect.objectContaining({ event: 'context_reset', turn: 't1', index: 2 }));
+    expect(n.calls.map(c => [c.model, c.effort])).toEqual(Array(4).fill(['claude-opus-5-5', effort]));
+  });
+  // A pin the person sets mid-turn holds what the host then sends, with or without a reset after it.
+  it.each([
+    ['', [40, 42, 44]],
+    [' and a context reset follows', [40, 5, 7]],
+  ] as const)('does not put the native pair back over a pin set after the first request of a turn%s', async (_, counts) => {
+    const { router, f } = processOf(DRIFTED(), FAIL);
+    router.turnStart({ turnId: 't1', text: TEXT });
+    const n = streamNext<TurnStepEvent>(undefined, COUNTS);
+    const at = (index: number) => drain(router.turnStep(f.engine, { turnId: 't1', index, model: 'claude-haiku-5-5', effort: 'medium', messageCount: counts[index]! }, n.next));
+    await at(0);
+    Object.assign(f.pins, { mainModel: true, mainEffort: true });
+    await at(1); await at(2);
+    expect(n.calls.map(c => [c.model, c.effort])).toEqual([['claude-opus-5-5', 'xhigh'], ['claude-haiku-5-5', 'medium'], ['claude-haiku-5-5', 'medium']]);
+  });
   it('never restores over an environment pin', async () => {
     const resumed = processOf(DRIFTED(), KEEP);
     Object.assign(resumed.f.pins, { mainModel: true, mainEffort: true });
     expect(await turn(resumed, 't1', 'claude-haiku-5-5', 'medium', 40)).toEqual([['claude-haiku-5-5', 'medium'], ['claude-haiku-5-5', 'medium']]);
   });
 
+  // A pin in force as the turn opens is the turn's own pair on that dimension: it does not stop the other one's return.
+  it('still returns the model of a drifted turn whose effort was pinned before it opened', async () => {
+    const { router, f } = processOf(DRIFTED(), FAIL, { effort: 'high' });
+    f.pins.mainEffort = true;
+    router.turnStart({ turnId: 't1', text: TEXT });
+    const n = streamNext<TurnStepEvent>(undefined, COUNTS);
+    for (const [index, messageCount] of [[0, 40], [1, 42], [2, 44]] as const) await drain(router.turnStep(f.engine, { turnId: 't1', index, model: 'claude-haiku-5-5', messageCount }, n.next));
+    expect(n.calls.map(c => c.model)).toEqual(Array(3).fill('claude-opus-5-5'));
+    expect(new Set(n.calls.map(c => c.effort)).size).toBe(1);
+  });
   it("honours a person's /model after the drift, in the same process and the next", async () => {
     const store = DRIFTED();
     const resumed = processOf(store, answering({ ...CLEAR, tier: ['standard', 0.99], effort: ['high', 0.99] }));

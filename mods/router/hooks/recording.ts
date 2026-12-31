@@ -94,10 +94,5 @@ export const createRecorder = (io: RecorderIO, state: RecordingState = createRec
       }));
     })());
   };
-  /** The Router's measurement ledger, beside the trace directory, while recording is on: the same switch governs both. */
-  const effectFile = async (): Promise<string | null> => {
-    const c = await load();
-    return c && await enabled(c) ? `${c.dir.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]+$/, '')}/router-effect.json` : null;
-  };
-  return { log, touch, flush, finish, records, effectFile };
+  return { log, touch, flush, finish, records };
 };

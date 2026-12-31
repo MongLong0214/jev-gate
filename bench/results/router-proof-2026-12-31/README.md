@@ -4,9 +4,9 @@ Does the Router lower the bill of task turns that start in an already deep Opus 
 
 ## Design
 
-- Claude Code 2.1.358 (Claude Code), baseline `claude-opus-5-6` at `xhigh`, the build of PR #439. Gate off and Jev Compact off in both arms; the arms differ only in `routerEnabled`.
+- Claude Code 2.1.358 (Claude Code), baseline `claude-opus-5-6` at `xhigh`, commit `6814f07` of PR #439. Gate off and Jev Compact off in both arms; the arms differ only in `routerEnabled`.
 - One host process per cell: a prime turn that embeds four source files (about $1.05, identical in both arms, not routed), then three frozen fixture tasks from the 2026-10-28 bench with their frozen checkers.
-- Six pairs. The OFF and ON cells of a pair ran at the same time, each with its own state directory, so the build held no turn out.
+- Six pairs. The OFF and ON cells of a pair ran at the same time, each with its own state directory.
 - Outcome: host-reported cost of the three task turns, plus the list-price estimate of the ON cell's Jev calls.
 
 ## Result
@@ -28,8 +28,8 @@ Does the Router lower the bill of task turns that start in an already deep Opus 
 
 ## Limits
 
-- Fixture tasks with long, clear specifications, on one machine, one baseline and one day. The size of the saving on everyday work is not this number; `router_effect` in doctor measures that from held-out turns of real sessions.
+- Fixture tasks with long, clear specifications, on one machine, one baseline and one day. The size of the saving on everyday work is not this number, and is not measured.
 - The prime turn is not routed, so a whole cell (prime included) fell by 9.9% ($11.459 to $10.323).
 - Subagents, model switches, Gate and Compact were not exercised.
 - Costs are the host's API-equivalent figures at list prices, not a subscription's quota.
-- The measured build precedes one line of PR #439 that leaves model-switch turns out of the held-out measurement. It changes what is recorded, not what is routed.
+- The measured build is commit `6814f07`, not the released one. It also carried a measurement that would run one lowered turn in ten unrouted after ten recorded turns; each cell started from an empty state directory, so every turn here was routed (the `holdout` line of the plan). That measurement was removed before release. The released build also differs in what follows a compaction on a session resumed on another model, a pin set mid-turn, and a response that states part of its cache lifetimes; none of these occurred in these cells. The released build was not measured again.

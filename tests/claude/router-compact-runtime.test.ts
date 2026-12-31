@@ -93,10 +93,6 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router root turn 
       expect(records.filter(r => r.event === 'context_reset'), diagnostic).toMatchObject([{ scope: 'root', index: 3, continued: 1 }]);
       expect(records.filter(r => r.event === 'root_resume'), diagnostic).toMatchObject([{ index: 3, reason: 'context_reset' }]);
       expect(records.filter(r => r.event === 'root_stop'), diagnostic).toEqual([]);
-      // A lowered turn before holding out begins is counted in the ledger beside the trace directory, and not compared.
-      const ledger = join(temp, 'router-effect.json');
-      expect(records.filter(r => r.event === 'turn_effect'), diagnostic).toEqual([]);
-      expect(existsSync(ledger) ? JSON.parse(readFileSync(ledger, 'utf8')) : 'no ledger', diagnostic).toMatchObject({ version: 1, warmup: 1, strata: {} });
       // The transcript's api-request rows say each request after the reset ran with the pair the host sent.
       expect(records.filter(r => r.event === 'root_result' && r.index >= 3).map(r => `${r.requested}:${r.observed_effort}`), diagnostic).toEqual(scenario.after);
       expect(records.filter(r => r.event === 'root_result').map(r => `${r.requested}:${r.requested_effort}`), diagnostic).toEqual([...scenario.before, ...scenario.after]);
