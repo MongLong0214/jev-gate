@@ -12,7 +12,8 @@
     "model": "claude-opus-5-6",
     "effort": "xhigh",
     "host": "2.1.358 (Claude Code)",
-    "build": "6814f07 (0.8.93 plus the first commit of PR #439; see README, Limits, for how the released build differs)"
+    "build": "6814f07 (0.8.93 plus the first commit of PR #439; see README, Limits, for how the released build differs)",
+    "build_evidence": "plan.json, written before any cell: plugin at 6814f07b0fef6daf350e1ba259d63898ab956f86; git blob of the measured mods/router/hooks/router.ts: a17a73212b5553cb365b4753a237de5e1975f6a1"
   },
   "arms": {
     "off": {
