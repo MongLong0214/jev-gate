@@ -779,9 +779,10 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       const { hold, reason: costReason } = decision.patch.model && returnEffort && !priced.hold ? { hold: true, reason: 'return_effort' } : priced;
       const cached = hold && kept ? kept : switched;
       // One lowered turn in ten runs unrouted, picked by its id alone: the group the lowered ones are measured against.
-      const lowers = result.ok && isSymbolicEffort(t.baseline.effort) && isSymbolicEffort(cached.patch.effort) && effortIndex(cached.patch.effort) < effortIndex(t.baseline.effort) && costReason !== 'upgrade_allowed';
+      // A turn that also moves the model is not measured: the baseline's rewrite on the way back falls in a later turn.
+      const lowers = result.ok && cached.patch.model === undefined && isSymbolicEffort(t.baseline.effort) && isSymbolicEffort(cached.patch.effort) && effortIndex(cached.patch.effort) < effortIndex(t.baseline.effort) && costReason !== 'upgrade_allowed';
       const arm: EffectArm | null = !lowers || live.aborted || t.stopped ? null : heldOut(turnId) && await within(effectTurns(engine), live) >= HOLDOUT_AFTER ? 'holdout' : 'applied';
-      if (arm) t.effect = { arm, stratum: `${id}:${t.baseline.effort}>${cached.patch.model ? `${cacheId(cached.patch.model)}:` : ''}${cached.patch.effort}`, requests: 0, output: 0, usd: 0, whole: true };
+      if (arm) t.effect = { arm, stratum: `${id}:${t.baseline.effort}>${cached.patch.effort}`, requests: 0, output: 0, usd: 0, whole: true };
       if (!live.aborted && !t.stopped && arm !== 'holdout') { t.patch = cached.patch; if (result.ok) { t.selected = decision.patch as RoutingPatch; t.selectedReasons = decision.reasons; } }
       if (!Object.keys(t.patch).length && !Object.keys(t.selected ?? {}).length) t.stopped = true;
       log(engine, { event: 'root', scope: 'root', boundary: 'host_hook', turn: turnId, ...(notices.has(turnId) ? { turn_source: 'task_notification' } : {}), context_chars: context?.length ?? 0, from: { model: t.baseline.model, effort: t.baseline.effort ?? null },
