@@ -71,6 +71,10 @@ describe('dashboard activity facts from doctor', () => {
       router('prepared', { turn: 't1', index: 0, scope: 'root', routed: true }),
       router('root_result', { turn: 't1', index: 0, requested: 'claude-opus-5-5', observed: 'claude-opus-5-5', applied: { effort: 'low' }, usage: {} })];
     expect(check(run(rows), 'router_cost').metrics).toMatchObject({ fired: 1, applied: 1, effect: null });
+    // 2026-12-31: one decision whose turn ran several routed requests counted once per request, 122 applied beside 82 fired.
+    const more = [1, 2].map(index => router('prepared', { turn: 't1', index, scope: 'root', routed: true }));
+    expect(check(run([...rows, ...more]), 'router_cost').metrics).toMatchObject({ fired: 1, applied: 1 });
+    expect(check(run([...rows, ...more, router('prepared', { turn: 't1', index: 0, scope: 'child', agent_id: 'a1', routed: true }), router('prepared', { turn: 't1', index: 1, scope: 'child', agent_id: 'a1', routed: true })]), 'router_cost').metrics).toMatchObject({ applied: 2 });
   });
 
   it('refreshes Router checks after a record replacement or the 24-hour boundary', () => {

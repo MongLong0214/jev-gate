@@ -333,8 +333,9 @@ export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
       const cost = receipt && estimateJevCostUsd(str(receipt['model']), tokenCount(sub(receipt, 'usage')['input_tokens']));
       if (cost == null) unknownJev++; else codexJevCost += cost;
     }
-    // Submission counts include effort-only and child patches; cost is the same priced root estimate as doctor's line.
-    const claudeApplied = router('prepared').filter(r => r['routed'] === true).length;
+    // Applied counts what fired counts: a root turn or a subagent whose requests went out routed, effort-only and child
+    // patches included, not each of its requests (82 fired beside 122 applied, 2026-12-31). Cost is the same priced root estimate as doctor's line.
+    const claudeApplied = new Set(router('prepared').filter(r => r['routed'] === true).map(r => step(r, 'agent_id'))).size;
     const codexApplied = phase('codex_route_applied').filter(r => r['applied'] === true);
     if (codexSteps.size || codexJev.size || phase('codex_router_skipped').length) {
       // A decision can cover multiple sends. Count each provider request and each Jev call once,

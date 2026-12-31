@@ -13,13 +13,13 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router root turn 
   it.each([
     { name: 'keeps a routed effort on the requests after the compaction', capability: 'complex',
       before: Array<string>(3).fill('claude-opus-5-5:medium'), after: Array<string>(3).fill('claude-opus-5-5:medium') },
-    // A fresh process has seen no prefix, so the downgrade is held for its unknown cost; after the compaction no model
-    // has a warm cache, and the turn moves to its selection.
-    { name: 'moves a switch held for its cache cost once the compaction leaves no cache warm', capability: 'mechanical',
-      before: Array<string>(3).fill('claude-opus-5-5:medium'), after: Array<string>(3).fill('claude-haiku-5-5:medium') },
-    // The host sends a turn's effort from its first request to its last: the switch runs on it, not on its own answer.
-    { name: 'moves that switch on the effort the turn started on, and records it', capability: 'mechanical', own: 'Strong reasoning',
-      before: Array<string>(3).fill('claude-opus-5-5:high'), after: Array<string>(3).fill('claude-haiku-5-5:high') },
+    // A fresh process has seen no prefix, so the downgrade is held for its unknown cost. The compaction leaves no cache
+    // warm, and the next turn starts on the baseline: the switch stays held, or the baseline would write the context again.
+    { name: 'keeps a switch held for its cache cost on the baseline after the compaction', capability: 'mechanical',
+      before: Array<string>(3).fill('claude-opus-5-5:medium'), after: Array<string>(3).fill('claude-opus-5-5:medium') },
+    // The host sends a turn's effort from its first request to its last: the rest of the turn is recorded on it.
+    { name: 'keeps that turn on the effort it started on, and records it', capability: 'mechanical', own: 'Strong reasoning',
+      before: Array<string>(3).fill('claude-opus-5-5:high'), after: Array<string>(3).fill('claude-opus-5-5:high') },
   ])('$name', async scenario => {
     const temp = mkdtempSync(join(tmpdir(), 'jev-router-compact-'));
     const home = join(temp, 'home'); const config = join(home, '.claude'); const cwd = join(temp, 'project'); const trace = join(temp, 'trace');

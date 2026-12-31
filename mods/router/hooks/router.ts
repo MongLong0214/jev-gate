@@ -402,6 +402,8 @@ interface TurnRouting {
   effortStopped: boolean;
   /** A step of a drifted turn went out without the native pair restored: the rest of the turn keeps what it went out on. */
   restoreStopped: boolean;
+  /** The environment pins as the turn opened: those are the turn's own pair, and only one set later holds a step against it. */
+  openPins: { model: boolean; effort: boolean };
   /** The effort the conversation's cached prefix was last sent at, while that cache is still warm; null when cold. */
   warmEffort: SymbolicEffort | null;
   /**
@@ -911,6 +913,14 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     const [available, aliases] = await Promise.all([within(engine.availableModels().catch(() => []), signal), within(aliasesOf(engine), signal)]);
     return claudeModelCurrent(model) && claudeModelAllowed(model, available, aliases);
   };
+  /**
+   * The pin, if any, set since a drifted turn opened on a dimension where the host now sends something else than the
+   * turn's own pair. The step is then the person's choice as sent: nothing of the turn is put on it or back over it.
+   */
+  const pinHolds = async (engine: RouterEngine, t: TurnRouting, e: TurnStepEvent, signal: AbortSignal): Promise<'model_pinned' | 'effort_pinned' | null> => {
+    const pins = await within(pinsOf(engine, 'root', signal), signal);
+    return pins.mainModel && !t.openPins.model && e.model !== t.baseline.model ? 'model_pinned' : pins.mainEffort && !t.openPins.effort && e.effort !== t.baseline.effort ? 'effort_pinned' : null;
+  };
   /** A drifted turn runs on the session's own pair wherever the Router leaves it, routed or not, while that pair may be sent. */
   const restoreNative = (e: TurnStepEvent, patch: RoutingPatch | null, allowed: boolean): RoutingPatch | null => {
     const t = turns.get(e.turnId);
@@ -1022,6 +1032,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       modelStopped: false,
       effortStopped: false,
       restoreStopped: false,
+      openPins: { model: !!pins?.mainModel, effort: !!pins?.mainEffort },
       // Explicit zero cache usage is cold. Missing usage remains unknown; it
       // must not be converted to zero or waive the existing cache protection.
       warmEffort: (() => { const v = rootCaches.get(cacheId(native.model), String(cacheEpoch));
@@ -1312,30 +1323,35 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
   };
 
   /**
-   * A selection as the rest of an already started turn can run it: its model at the effort the turn was sent at. A model
-   * the turn has not moved to stays held where that effort is below the one it was chosen with, or not one it takes.
+   * A selection as the rest of a turn runs it after a context reset: on the baseline model, at the effort the turn was
+   * sent at. A reset leaves no cache for any model, so whichever model answers next writes the whole context, and the
+   * next turn starts on the baseline: a switch makes the baseline write it a second time instead of reading it. Over
+   * 2026-12-28 to 12-31 the 4 Opus turns a compaction moved to Sonnet served 2, 26, 5 and 1 requests, each followed by an
+   * Opus write of 128K to 206K tokens: $8.46 against $7.29 for staying, at list prices.
    */
   const atSentEffort = (t: TurnRouting, selected: RoutingPatch): RoutingPatch => {
     const sent = t.sentEffort;
-    if (!isSymbolicEffort(sent)) return selected;
-    const model = selected.model !== undefined && (selected.model === t.patch.model || pairValid(selected.model, sent) && !belowEffort(sent, turnEffort(t.baseline, selected))) ? selected.model : undefined;
-    if (t.selectedReasons) t.selectedReasons = { model: selected.model !== undefined && model === undefined ? 'turn_effort' : t.selectedReasons.model,
+    if (t.selectedReasons) t.selectedReasons = { model: selected.model !== undefined ? 'baseline_return' : t.selectedReasons.model,
       effort: sent === turnEffort(t.baseline, selected) ? t.selectedReasons.effort : 'turn_effort' };
-    return { ...(model !== undefined ? { model } : {}), ...(sent !== t.baseline.effort ? { effort: sent, effortEdit: { kind: 'set', value: sent } } : {}) };
+    // A first request that named no effort ran at the host's own: there is none of the selection's to go on with.
+    if (!isSymbolicEffort(sent)) return {};
+    // An effort the turn was sent at on another model is not one to name on a baseline that does not take it.
+    return sent !== t.baseline.effort && pairValid(t.baseline.model, sent) ? { effort: sent, effortEdit: { kind: 'set', value: sent } } : {};
   };
   const contextReset = (agentId?: string): number => {
     let continued = 0;
     if (agentId) { const c = loopOf(agentId); if (c) { c.controller.abort(); c.controller = new AbortController(); delete c.cache; delete c.cacheUnseen; delete c.step; delete c.cacheEffort; c.cachePreserved = false; } }
     else {
       cacheEpoch++; rootCaches.clear(); rootCache = null; lastRoot = null;
-      // No cache is warm for any model after a reset, so what held an assessed turn back (a cold write on the target, a
-      // return to the baseline's cache, the warm-effort floor) no longer applies: it goes on with its own selection.
+      // No cache is warm for any model after a reset, so the warm-effort floor no longer applies and an assessed turn
+      // goes on with its effort; its model switch does not (atSentEffort).
       // A part a pin already stopped is no continuation: a turn left with none is native, as without a selection.
       for (const t of turns.values()) {
         const s = !t.stopped && !t.pending && t.selected ? atSentEffort(t, t.selected) : undefined;
         if (s) { t.warmEffort = null; t.baselineSeq = undefined; if (t.reached) t.reached = t.modelStopped = false; }
-        if (s && (s.model && !t.modelStopped || !t.effortStopped && (s.effort !== undefined || s.effortEdit !== undefined))) { t.patch = s; t.resumed = true; continued++; }
-        else { if (!t.stopped) t.stopReason = 'context_reset'; t.stopped = true; t.controller.abort(); }
+        if (s && !t.effortStopped && (s.effort !== undefined || s.effortEdit !== undefined)) { t.patch = s; t.resumed = true; continued++; }
+        // Only an assessment still under way is cancelled: a decided turn's signal also carries its return to the session's own pair.
+        else { if (!t.stopped) t.stopReason = 'context_reset'; t.stopped = true; if (t.pending) t.controller.abort(); }
       }
     }
     return continued;
@@ -1383,7 +1399,9 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       failed = true;
     }
     const drift = e.agentId === undefined && rootEnabled ? turns.get(e.turnId) : undefined;
-    const restorable = !!drift && drift.baselineSource !== 'turn.step' && await nativeAllowed(engine, drift.baseline.model, wait.signal).catch(() => false);
+    const drifted = drift && drift.baselineSource !== 'turn.step' ? drift : undefined;
+    const [nativeOk, pinned] = drifted ? await Promise.all([nativeAllowed(engine, drifted.baseline.model, wait.signal), pinHolds(engine, drifted, e, wait.signal)]).catch(() => [false, null] as const) : [false, null] as const;
+    const restorable = nativeOk && pinned === null;
     if (wait.expired.aborted || engine.now() >= deadline) {
       abandon(engine, e, false);
       prepared = null;
@@ -1399,6 +1417,12 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     // a session that ended or a turn retired or stopped while the step was prepared gives it no patch.
     let patch = prepared?.patch ?? null;
     if (prepared?.turn && (own.aborted || prepared.turn.stopped || turns.get(e.turnId) !== prepared.turn)) patch = null;
+    // A pin set since a drifted turn opened: this step and the rest of the turn go out as the host sends them. A patch
+    // made for the turn's own model is not left on the pinned one, where its effort may not be one that model takes.
+    if (drifted && pinned !== null) {
+      patch = null;
+      if (!drifted.stopped) { drifted.stopped = true; log(engine, { event: 'root_stop', turn: e.turnId, index: e.index, reason: pinned }); }
+    }
     if (e.agentId === undefined && rootEnabled) patch = restoreNative(e, patch, restorable);
     if (e.agentId === undefined && rootEnabled && patch === null) unrouted(engine, e, failed);
     if (prepared?.child && (own.aborted || prepared.child.stopped)) {
