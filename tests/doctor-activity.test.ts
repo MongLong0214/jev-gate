@@ -71,6 +71,10 @@ describe('dashboard activity facts from doctor', () => {
       router('prepared', { turn: 't1', index: 0, scope: 'root', routed: true }),
       router('root_result', { turn: 't1', index: 0, requested: 'claude-opus-5-5', observed: 'claude-opus-5-5', applied: { effort: 'low' }, usage: {} })];
     expect(check(run(rows), 'router_cost').metrics).toMatchObject({ fired: 1, applied: 1, effect: null });
+    // 2026-12-31: one decision whose turn ran several routed requests counted once per request, 122 applied beside 82 fired.
+    const more = [1, 2].map(index => router('prepared', { turn: 't1', index, scope: 'root', routed: true }));
+    expect(check(run([...rows, ...more]), 'router_cost').metrics).toMatchObject({ fired: 1, applied: 1 });
+    expect(check(run([...rows, ...more, router('prepared', { turn: 't1', index: 0, scope: 'child', agent_id: 'a1', routed: true }), router('prepared', { turn: 't1', index: 1, scope: 'child', agent_id: 'a1', routed: true })]), 'router_cost').metrics).toMatchObject({ applied: 2 });
   });
 
   it('refreshes Router checks after a record replacement or the 24-hour boundary', () => {
@@ -509,6 +513,20 @@ describe('activity: router_cost', () => {
     expect(c.level).toBe('warn'); expect(c.message).toContain('missing TTL, price or prefix evidence'); expect(c.message).not.toContain('net ');
   });
 
+  it('reports the randomized measurement of lowered turns, and calls it only once it is conclusive', () => {
+    const rows = [router('root', { sent: true, turn: 't1', from: { model: 'claude-opus-5-5', effort: 'high' }, patch: { effort: 'low' } })];
+    const sums = (turns: number, each: number, spread = 0.1) => ({ turns, requests: turns * 3, output: turns * 500, usd: turns * each, usdSquares: turns * (each * each + spread * spread) });
+    const ledger = (applied: number, holdout: number, a: number, h: number) => ({ version: 1 as const, since: '2026-12-31T01:00:00.000Z', strata: { 'claude-opus-5-5:xhigh>low': { applied: sums(applied, a), holdout: sums(holdout, h) } } });
+    expect(run(rows).some(c => c.message.startsWith('router_effect'))).toBe(false);
+    const early = check(run(rows, { effect: ledger(40, 4, 0.5, 1.5) }), 'router_effect');
+    expect(early).toMatchObject({ level: 'info', message: expect.stringContaining('40 lowered root turns applied and 4 held out unrouted (1 in 10, by turn id)') });
+    expect(early.message).toContain('40 applied turns cost $20.00 where the 4 held-out turns of the same efforts put them at $60.00 unrouted: +$40.00'); expect(early.message).toContain('Not conclusive yet');
+    expect(check(run(rows, { effect: ledger(40, 4, 0.5, 1.5) }), 'router_cost').metrics?.effect).toBeCloseTo(40);
+    const proven = check(run(rows, { effect: ledger(300, 30, 0.5, 1.5) }), 'router_effect');
+    expect(proven).toMatchObject({ level: 'ok', message: expect.stringContaining('Randomized comparison at list prices') }); expect(proven.message).toContain('66.7%');
+    expect(check(run(rows, { effect: ledger(300, 30, 1.5, 0.5) }), 'router_effect')).toMatchObject({ level: 'warn', action: expect.stringContaining('cost more') });
+    expect(check(run(rows, { effect: ledger(3, 1, 0.5, 1.5) }), 'router_effect')).toMatchObject({ level: 'info', message: expect.stringContaining('nothing is compared') });
+  });
   it('subtracts one recorded Jev charge, joining intent and duplicate late usage to the same root call', () => {
     const rows = result('claude-haiku-5-5', { input: 0, output: 2000, cache_read: 0, cache_creation: 0 }, 5);
     const call = rows[0]!; Object.assign(call, { sent: true, jev_model: JEV_MODEL, usage: { input: 2_000_000 } });

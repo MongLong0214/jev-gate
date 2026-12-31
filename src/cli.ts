@@ -19,6 +19,7 @@ import { explainDir } from './explain.js';
 import { HOST_WINDOW_MAX, HOST_WINDOW_MIN, measuredCompactPoint, readHostCompactWindow, readManagedSetting, readSettingsEnvVar, STANDARD_CONTEXT_WINDOW } from './host-window.js';
 import { jobsDir } from './job.js';
 import { readLiveness } from './liveness.js';
+import { readEffectLedger } from './router-effect-store.js';
 import { activityChecks, activityTraces, codexOwnerFacts } from './doctor-activity.js';
 import { OWNED_AGENTS, type Mode, type Tier } from './types.js';
 import { doctorChecks, finishDoctor, renderDoctor, readableFile, storageIssue, moduleIssues, dashboardDiagnostic, versionDiagnostic, type DoctorReport } from './doctor.js';
@@ -381,7 +382,7 @@ export const claudeDoctor = async (root: string, env: NodeJS.ProcessEnv, cwd: st
   report.group('storage');
   inspect('storage', () => { for (const path of [jobsDir(env), claudeTraceDir(env)]) { const issue = storageIssue(path); say(issue ? 'fail' : 'ok', `storage: ${path}: ${issue ?? 'readable/writable or creatable (not created by doctor)'}`); } });
   report.group('activity');
-  inspect('activity', () => { for (const c of activityChecks({ traces: activityTraces(env), now: Date.now(), installed: packageVersion(root, 'claude'), recording: recordingStatus(env).enabled, keyPresent, codexOwner: codexOwnerFacts(env), liveness: readLiveness(env) })) say(c.level, c.message, c.action ?? undefined); });
+  inspect('activity', () => { for (const c of activityChecks({ traces: activityTraces(env), now: Date.now(), installed: packageVersion(root, 'claude'), recording: recordingStatus(env).enabled, keyPresent, codexOwner: codexOwnerFacts(env), liveness: readLiveness(env), effect: readEffectLedger(env) })) say(c.level, c.message, c.action ?? undefined); });
   const dashboard = await dashboardDiagnostic(env); say(dashboard.level, dashboard.message);
   report.group('version');
   const release = options.checkUpdate ? await checkRelease() : unknownRelease();

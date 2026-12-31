@@ -6,6 +6,7 @@ import type { HostPins, RouterEngine } from './router.js';
 import { createRouter } from './router.js';
 import { installedKeyPath, parseInstalledKey } from './key.js';
 import { createRecorder, createRecordingState, type RecordingState } from './recording.js';
+import { EFFECT_MAX_BYTES } from '../../../src/router-effect.js';
 import { ROUTER_OBSERVATION_PROCESS_MS, type RouterObservation } from '../../../src/router-observation.js';
 import { childStepContext } from '../../../src/router-child-context.js';
 import { currentAliases, hostRelease } from './candidates.js';
@@ -99,6 +100,15 @@ const agentFile = async ($: EngineInterface, type: string): Promise<string | nul
   return null;
 };
 
+/** Beside the trace directory (src/router-effect-store.ts reads it there); null where that directory is not a real one. */
+const effectPath = async ($: EngineInterface): Promise<string | null> => {
+  const [home, state, trace] = await Promise.all([$.env.get('HOME'), $.env.get('XDG_STATE_HOME'), $.env.get('JEV_GATE_TRACE_DIR')]);
+  const traces = trace ?? (state || home ? `${state || `${home}/.local/state`}/jev-gate/claude/traces` : null);
+  if (!traces || !traces.startsWith('/')) return null;
+  const dir = traces.replace(/\/+$/, '').replace(/\/[^/]+$/, '');
+  try { const stat = await $.fs.stat(dir); return dir && !stat.isLink && stat.kind === 'dir' ? `${dir}/router-effect.json` : null; } catch { return null; }
+};
+
 // The native validator follows $ only within this file; the shared recorder receives plain callbacks.
 const recorderOf = ($: EngineInterface, state: RecordingState) => createRecorder({
   paths: async () => {
@@ -189,6 +199,13 @@ const engineOf = ($: EngineInterface, log: RouterEngine['log']): RouterEngine =>
     const keys = (await $.store.keys()).filter(k => k.startsWith(CONTEXT_KEY));
     for (const k of keys.slice(0, Math.max(0, keys.length - MAX_CONTEXT_RECORDS))) await $.store.delete(k);
   },
+  loadEffect: async () => {
+    const path = await effectPath($);
+    if (!path || !await $.fs.exists(path)) return null;
+    const stat = await $.fs.stat(path);
+    return stat.isLink || stat.kind !== 'file' || stat.size > EFFECT_MAX_BYTES ? null : JSON.parse(await $.fs.read(path));
+  },
+  saveEffect: async ledger => { const path = await effectPath($); if (path) await $.fs.write(path, JSON.stringify(ledger)); },
   effortCacheHits: async () => {
     const keys = (await $.store.keys()).filter(k => k.startsWith(EFFORT_KEY));
     return new Map(await Promise.all(keys.map(async k => [k.slice(EFFORT_KEY.length), await $.store.get(k) === true] as const)));

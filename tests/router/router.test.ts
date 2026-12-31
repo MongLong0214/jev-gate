@@ -1,3 +1,4 @@
+import { addEffectTurn, heldOut, HOLDOUT_AFTER, type EffectLedger } from '../../src/router-effect.js';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -1943,23 +1944,23 @@ describe('root effort and the prompt cache', () => {
       const at = (index: number, messageCount: number) => drain(router.turnStep(f.engine, step({ turnId: 'held', index, model: 'claude-opus-5-5', messageCount }), n.next));
       return { router, f, n, at };
     };
-    const resumed = { event: 'root_resume', scope: 'root', turn: 'held', index: 2, reason: 'context_reset', from: { model: 'claude-opus-5-5', effort: 'high' }, patch: { model: 'claude-sonnet-5-5' }, reasons: expect.objectContaining({ model: expect.any(String) }) };
-    it('goes on with it once a context reset leaves no cache to pay for', async () => {
+    // 2026-12-28..31: 4 Opus turns a compaction moved to Sonnet were each followed by an Opus write of the whole context.
+    it('stays on the baseline through a context reset, whose next turn would write the context again', async () => {
       const { f, n, at } = await held();
       for (const [index, messageCount] of [[0, 40], [1, 42], [2, 5], [3, 7]] as const) await at(index, messageCount);
-      expect(n.calls.map(c => c.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-5']);
-      expect(f.logs).toContainEqual(expect.objectContaining({ event: 'context_reset', scope: 'root', turn: 'held', index: 2, announced: false, continued: 1 }));
-      expect(f.logs.filter(l => l.event === 'root_resume')).toEqual([resumed]);
+      expect(n.calls.map(c => c.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5']);
+      expect(f.logs).toContainEqual(expect.objectContaining({ event: 'context_reset', scope: 'root', turn: 'held', index: 2, announced: false, continued: 0 }));
+      expect(f.logs.filter(l => l.event === 'root_resume')).toEqual([]);
       expect(f.logs.filter(l => l.event === 'root_stop')).toEqual([]);
     });
-    it('goes on with it after a compaction the Mod saw, and counts it continued', async () => {
+    it('stays on the baseline after a compaction the Mod saw', async () => {
       const { router, f, n, at } = await held();
       await at(0, 40); await at(1, 42);
       router.contextChanged();
       await at(2, 5); await at(3, 7);
-      expect(n.calls.map(c => c.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-5']);
-      expect(f.logs).toContainEqual(expect.objectContaining({ event: 'context_reset', scope: 'root', turn: 'held', index: 2, announced: true, continued: 1 }));
-      expect(f.logs.filter(l => l.event === 'root_resume')).toEqual([resumed]);
+      expect(n.calls.map(c => c.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5']);
+      expect(f.logs).toContainEqual(expect.objectContaining({ event: 'context_reset', scope: 'root', turn: 'held', index: 2, announced: true, continued: 0 }));
+      expect(f.logs.filter(l => l.event === 'root_resume')).toEqual([]);
     });
     it('reads nothing on the steps before a reset, so a slow allowlist cannot abandon the turn', async () => {
       const { f, n, at } = await held();
@@ -1971,17 +1972,86 @@ describe('root effort and the prompt cache', () => {
       f.allowed.wait = null;
       await at(2, 5); await at(3, 7);
       expect(f.logs.filter(l => l.event === 'root_stop' || l.event === 'budget_timeout')).toEqual([]);
-      expect(n.calls.map(c => c.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-5']);
+      expect(n.calls.map(c => c.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5']);
     });
+  });
+  // Routing records cannot show a saving: lowered turns are the ones judged easy. One in ten runs unrouted to compare with.
+  describe('a lowered turn measured against held-out ones', () => {
+    const ids = Array.from({ length: 400 }, (_, i) => `turn-${i}`), HELD = ids.find(heldOut)!, APPLIED = ids.find(id => !heldOut(id))!;
+    const USED = { input_tokens: 10, output_tokens: 200, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 1000, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 } };
+    const past = (turns: number): EffectLedger | null => { let l: EffectLedger | null = null; for (let i = 0; i < turns; i++) l = addEffectTurn(l, 'earlier', 'claude-opus-5-5:xhigh>low', 'applied', { requests: 1, output: 1, usd: 1 }); return l; };
+    const run = async (turnId: string, recorded: number, usage: Record<string, unknown> = USED) => {
+      const router = createRouter(configOf(EFFORT_ONLY));
+      const f = fakeEngine({ respond: answering({ ...CLEAR, effort: ['low', .95] }) });
+      let ledger = past(recorded);
+      f.engine.loadEffect = async () => ledger; f.engine.saveEffect = async next => { ledger = next; };
+      router.turnStart({ turnId, text: TEXT });
+      const n = streamNext<TurnStepEvent>(e => e.model, usage);
+      for (const index of [0, 1]) await drain(router.turnStep(f.engine, step({ turnId, index, effort: 'xhigh' }), n.next));
+      router.turnComplete({ turnId, reason: 'answer' }, f.engine); await router.saved(f.engine);
+      return { efforts: n.calls.map(c => c.effort), root: f.logs.find(l => l.event === 'root'), effect: f.logs.filter(l => l.event === 'turn_effect'), sums: ledger?.strata['claude-opus-5-5:xhigh>low'] };
+    };
+    it('runs a held-out turn unrouted and records what it cost', async () => {
+      const r = await run(HELD, HOLDOUT_AFTER);
+      expect(r.efforts).toEqual(['xhigh', 'xhigh']);
+      expect(r.root).toMatchObject({ effect_arm: 'holdout', patch: {}, holdout_patch: { effort: 'low' }, reasons: { model: 'holdout', effort: 'holdout' } });
+      expect(r.effect).toEqual([{ event: 'turn_effect', scope: 'root', turn: HELD, arm: 'holdout', stratum: 'claude-opus-5-5:xhigh>low', requests: 2, output: 400, usd: expect.any(Number) }]);
+      expect(r.sums).toMatchObject({ applied: { turns: HOLDOUT_AFTER }, holdout: { turns: 1, requests: 2, output: 400 } });
+      expect(r.sums!.holdout.usd).toBeCloseTo(2 * (10 * 4 + 90_000 * 0.2 + 1000 * 8 + 200 * 20) / 1e6);
+    });
+    it('lowers every other turn and records it in the applied group', async () => {
+      const r = await run(APPLIED, HOLDOUT_AFTER);
+      expect(r.efforts).toEqual(['low', 'low']);
+      expect(r.root).toMatchObject({ effect_arm: 'applied', patch: { effort: 'low' } }); expect(r.root).not.toHaveProperty('holdout_patch');
+      expect(r.effect).toMatchObject([{ arm: 'applied', requests: 2 }]);
+      expect(r.sums).toMatchObject({ applied: { turns: HOLDOUT_AFTER + 1 }, holdout: { turns: 0 } });
+    });
+    it('holds none out before routing is in use: a new installation, a bench cell, a scripted test', async () => {
+      expect((await run(HELD, HOLDOUT_AFTER - 1)).efforts).toEqual(['low', 'low']);
+      expect((await run(HELD, 0)).root).toMatchObject({ effect_arm: 'applied' });
+    });
+    it('leaves out of both groups a turn with a request it cannot price', async () => {
+      const r = await run(APPLIED, HOLDOUT_AFTER, { input_tokens: 10, output_tokens: 200, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 1000 });
+      expect(r.efforts).toEqual(['low', 'low']); expect(r.effect).toEqual([]); expect(r.sums).toMatchObject({ applied: { turns: HOLDOUT_AFTER } });
+    });
+    it('measures no turn whose effort it does not lower', async () => {
+      const router = createRouter(configOf(EFFORT_ONLY));
+      const f = fakeEngine({ respond: answering({ ...CLEAR, effort: ['xhigh', .95] }) });
+      f.engine.loadEffect = async () => past(HOLDOUT_AFTER); f.engine.saveEffect = async () => { throw new Error('unexpected save'); };
+      router.turnStart({ turnId: HELD, text: TEXT });
+      const n = streamNext<TurnStepEvent>(e => e.model, USED);
+      await drain(router.turnStep(f.engine, step({ turnId: HELD, effort: 'medium' }), n.next));
+      router.turnComplete({ turnId: HELD, reason: 'answer' }, f.engine); await router.saved(f.engine);
+      expect(f.logs.find(l => l.event === 'root')).not.toHaveProperty('effect_arm');
+      expect(f.logs.filter(l => l.event === 'turn_effect')).toEqual([]);
+    });
+  });
+  // 2026-12-28..31: a turn's last response reached the transcript after the hook returned, so all 105 root decisions priced an unknown lifetime.
+  it.each([
+    { name: 'keeps the lifetime its model showed earlier in the context', first: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }, cache: 'warm', ttl: 3_600_000, reason: 'cost_hold' },
+    { name: 'stays unknown where the model showed none', first: undefined, cache: 'unknown', ttl: null, reason: 'cost_unknown_hold' },
+  ])('a response that states no cache lifetime $name', async ({ first, cache, ttl, reason }) => {
+    let tier = 'deep'; const router = createRouter(configOf(MODEL_ONLY), SWITCHES);
+    const f = fakeEngine({ respond: req => answering({ ...CLEAR, tier: [tier, .99] })(req) });
+    const counts = { input_tokens: 0, output_tokens: 100, cache_read_input_tokens: 99000, cache_creation_input_tokens: 1000 };
+    const turn = async (id: string, usage: Record<string, unknown>) => {
+      router.turnStart({ turnId: id, text: TEXT });
+      await drain(router.turnStep(f.engine, step({ turnId: id, model: 'claude-opus-5-5' }), streamNext<TurnStepEvent>(undefined, usage).next)); router.turnComplete({ turnId: id });
+    };
+    await turn('stated', first ? { ...counts, cache_creation: first } : counts);
+    await turn('unstated', counts);
+    f.clock.ms += 600_000; tier = 'standard';
+    await turn('priced', counts);
+    expect(f.logs.find(l => l.event === 'root' && l.turn === 'priced')).toMatchObject({ proposed_patch: { model: 'claude-sonnet-5-5' }, patch: {}, cost_reason: reason, cache_ttl_ms: ttl,
+      cost: { inputs: { baselineCache: cache }, evidence: { baseline: { ttl_ms: ttl } } } });
   });
   // 2026-12-22: Opus turns held at xhigh moved to Sonnet after a compaction, recorded low or medium, and all 66 requests went out at xhigh.
   it.each([
-    { name: 'moves the model at the effort the turn was sent at', tier: 'standard', opus: 'high', sonnet: 'low', calls: ['claude-opus-5-5/high', 'claude-sonnet-5-5/high', 'claude-sonnet-5-5/high'],
-      resume: { patch: { model: 'claude-sonnet-5-5', effort: 'high', effortEdit: { kind: 'set', value: 'high' } }, reasons: { model: 'selected', effort: 'turn_effort' } } },
+    { name: 'keeps the model at the effort the turn was sent at', tier: 'standard', opus: 'high', sonnet: 'low', calls: Array<string>(3).fill('claude-opus-5-5/high'),
+      resume: { patch: { effort: 'high', effortEdit: { kind: 'set', value: 'high' } }, reasons: { model: 'baseline_return', effort: 'turn_effort' } } },
     { name: 'keeps the model where that effort is below the one the switch was chosen with', tier: 'standard', opus: 'low', sonnet: 'high', calls: ['claude-opus-5-5/low', 'claude-opus-5-5/low', 'claude-opus-5-5/low'],
-      resume: { patch: { effort: 'low', effortEdit: { kind: 'set', value: 'low' } }, reasons: { model: 'turn_effort', effort: 'turn_effort' } } },
-    // Haiku takes xhigh only with thinking on, which the host does not report.
-    { name: 'keeps the model where the target does not take that effort', tier: 'fast', opus: 'xhigh', sonnet: 'low', calls: Array<string>(3).fill('claude-opus-5-5/xhigh'), resume: null },
+      resume: { patch: { effort: 'low', effortEdit: { kind: 'set', value: 'low' } }, reasons: { model: 'baseline_return', effort: 'turn_effort' } } },
+    { name: 'keeps the model and its own effort where the turn was sent at it', tier: 'fast', opus: 'xhigh', sonnet: 'low', calls: Array<string>(3).fill('claude-opus-5-5/xhigh'), resume: null },
   ])('after a compaction, $name', async ({ tier, opus, sonnet, calls, resume }) => {
     const router = createRouter(configOf({ routeMainModel: true, routeMainEffort: true, ...SUBAGENT_OFF, ...FULL_IDS }));
     const f = fakeEngine({ hostBase: '2.1.293', respond: async req => {
@@ -2028,7 +2098,7 @@ describe('root effort and the prompt cache', () => {
     expect(f.logs).toContainEqual(expect.objectContaining({ event: 'context_reset', scope: 'root', turn: 't1', index: 2 }));
     expect(f.logs.filter(l => l.event === 'root_resume')).toEqual([]);
   });
-  it('lifts a baseline_reach stop on the switch once a context reset leaves no baseline cache to return to', async () => {
+  it('stays on the baseline a baseline_reach stop returned to when a context reset follows', async () => {
     const router = createRouter(configOf({ routeMainModel: true, routeMainEffort: true, ...SUBAGENT_OFF }));
     const f = fakeEngine({ hostBase: '2.1.293', respond: answering({ control: ['task_clear', .99], action_risk: ['ordinary', .99], tier: ['fast', .99], effort: ['low', .99] }) });
     f.engine.currentContextBound = async (turnId, index) => ({ turnId, index, inputUpperBound: 20_000, compatible: true });
@@ -2038,7 +2108,7 @@ describe('root effort and the prompt cache', () => {
     router.turnStart({ turnId: 'long', text: 'Find the exact helper file.' });
     const n = streamNext<TurnStepEvent>(undefined, { input_tokens: 900, output_tokens: 50, cache_read_input_tokens: 40_000, cache_creation_input_tokens: 1000 });
     for (let index = 0; index < 9; index++) await drain(router.turnStep(f.engine, { turnId: 'long', index, model: 'claude-sonnet-5-5', effort: 'high', messageCount: index < 7 ? 20 + index : 4 + index }, n.next));
-    expect(n.calls.map(c => c.model === 'claude-haiku-5-5' ? 'h' : 's').join('')).toBe('hhhhhsshh');
+    expect(n.calls.map(c => c.model === 'claude-haiku-5-5' ? 'h' : 's').join('')).toBe('hhhhhssss');
     expect(f.logs).toContainEqual({ event: 'root_stop', turn: 'long', index: 5, reason: 'baseline_reach' });
     expect(f.logs).toContainEqual(expect.objectContaining({ event: 'context_reset', scope: 'root', turn: 'long', index: 7, continued: 1 }));
   });

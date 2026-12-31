@@ -23,6 +23,7 @@
 | `src/plan.ts` | 코어 | JSON 추출, 단일 워커 프롬프트 합성(사용자 원문 동봉), WorkerReply 파싱, 워커 보고 기반 수락 판정(done·blocker 없음·모든 보고 검사 단 1회 pass, 변경 시 검사 0건 거부), Gate B용 라우팅 대상 마스킹 |
 | `src/job.ts` | 코어 | `(session_id, prompt_id)` 세대별 상태 파일, 예약, 상한, 히스토리. 0700/0600, 원자적 쓰기, symlink 거부, pid 기반 stale lock |
 | `src/liveness.ts` | 코어 | (#48) `<stateRoot>/jev-gate/liveness.json` 링버퍼(cap 50), auto 모드 admission 판정마다 1건. job.ts와 같은 파일 쓰기 패턴(0700/0600, tmp+rename, symlink 거부). 락 없음(동시 세션은 갱신 유실 가능, 의도적) |
+| `src/router-effect.ts`, `src/router-effect-store.ts` | 코어 / 어댑터 | Router 절감 측정. effort를 낮추는 루트 턴 10개 중 1개를 턴 id 해시로 골라 라우팅 없이 실행하고(`heldOut`, 기록 10턴 이후부터), 두 그룹의 턴별 요청 수·출력 토큰·정가 비용 합계를 trace 디렉터리 옆 `router-effect.json`에 쌓는다(합계만, 락 없음, trace 보존 기간과 무관). `effectEstimate`는 같은 모델·effort 쌍 안에서만 비교하고 doctor `router_effect`가 95% 구간과 함께 보고한다. 보류 턴 30개 미만이거나 구간이 0을 포함하면 결론 없음. 설정 없음. Mod는 `src/router-effect.ts`만 싣는다(`ROUTER_SHARED`) |
 | `src/coordinator.ts` | 코어 | 고정 지침·워커 디스패치 거부 사유. `JEV_GATE_EXPERIMENT_ADMISSION`은 벤치 강제 오케스트레이션 전용. orchestrated 턴에만 단일 워커 지침 하나(#289). direct는 모델 컨텍스트 추가 0 |
 | `src/host-window.ts` | 어댑터 | (#48) 호스트 auto-compaction window 판독: env `CLAUDE_CODE_AUTO_COMPACT_WINDOW` → cwd `.claude/settings.local.json`/`settings.json` → 사용자 settings.json. `effectiveDepthFloor`(src/config.ts)가 이 값을 소비 |
 | `src/entry.ts` | 어댑터 | (#48) `dist/entry.js`. gate 모듈 static import 0개. `JEV_GATE_MODE=off` 또는 config 파일 `mode:"off"`면 stdin 소비 후 즉시 종료, 아니면 `./hook.js`를 동적 import해 `main()` 호출. hooks.json이 가리키는 실제 진입점 |

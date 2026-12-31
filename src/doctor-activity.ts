@@ -10,6 +10,7 @@ import type { DoctorLevel } from './doctor.js';
 import { readTraceRecords, type TraceRead } from './explain.js';
 import type { Host } from './host-support.js';
 import { LIVENESS_WINDOW, type LivenessState } from './liveness.js';
+import { EFFECT_MIN_HOLDOUT, HOLDOUT_ONE_IN, effectEstimate, type EffectLedger } from './router-effect.js';
 import { providerPrice } from './provider-prices.js';
 import { codexConnectionFailure, codexFailureReason, verdictReason } from './worker-record.js';
 import { routerDecisionKey } from './operations.js';
@@ -36,6 +37,8 @@ export interface CodexOwner { root: string; rootExists: boolean; pidAlive: boole
 export interface ActivityInput {
   traces: Partial<Record<Host, TraceRead>>; now: number; installed: string | null; recording: boolean; keyPresent: boolean;
   codexOwner: CodexOwner | null; liveness: LivenessState | null;
+  /** The Router's randomized measurement of lowered root turns; kept beyond the trace window. */
+  effect?: EffectLedger | null;
 }
 
 const DAY_MS = 86_400_000;
@@ -76,7 +79,7 @@ const group = (map: Map<string, Rec[]>, key: string, r: Rec): void => { (map.get
 const isRouter = (r: Rec): boolean => r['phase'] === 'mod_router' || r['phase'] === 'claude_router';
 // Gate arrivals do not change Router's model/usage checks. Keep those results for each host view while its exact
 // in-window Router/post records are unchanged; replacements, deletions and the 24 h boundary invalidate by identity.
-const routerChecks = new Map<string, { records: Rec[]; checks: ActivityCheck[] }>();
+const routerChecks = new Map<string, { records: Rec[]; effect: string; checks: ActivityCheck[] }>();
 
 export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
   const out: ActivityCheck[] = [];
@@ -187,7 +190,9 @@ export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
 
   const routerRecords = rs.filter(r => isRouter(r) || String(r['phase']).startsWith('codex_router_') || r['phase'] === 'codex_route_applied' || r['phase'] === 'codex_model_request' || r['phase'] === 'codex_model_failure' || r['phase'] === 'codex_model_cancelled' || r['phase'] === 'post');
   const routerKey = [input.traces.claude ? 'claude' : '', input.traces.codex ? 'codex' : ''].join(':'), cachedRouter = routerChecks.get(routerKey);
-  if (cachedRouter && cachedRouter.records.length === routerRecords.length && routerRecords.every((r, i) => r === cachedRouter.records[i])) out.push(...cachedRouter.checks);
+  // The measurement ledger is no trace record: its own change recomputes the router checks.
+  const effectKey = JSON.stringify(input.effect ?? null);
+  if (cachedRouter && cachedRouter.effect === effectKey && cachedRouter.records.length === routerRecords.length && routerRecords.every((r, i) => r === cachedRouter.records[i])) out.push(...cachedRouter.checks);
   else {
     const firstRouter = out.length;
     const results = router('root_result', 'child_result', 'spawn_result', 'spawn_native_result'), compared = results.filter(r => familyOf(r['requested']) && familyOf(r['observed']));
@@ -333,8 +338,9 @@ export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
       const cost = receipt && estimateJevCostUsd(str(receipt['model']), tokenCount(sub(receipt, 'usage')['input_tokens']));
       if (cost == null) unknownJev++; else codexJevCost += cost;
     }
-    // Submission counts include effort-only and child patches; cost is the same priced root estimate as doctor's line.
-    const claudeApplied = router('prepared').filter(r => r['routed'] === true).length;
+    // Applied counts what fired counts: a root turn or a subagent whose requests went out routed, effort-only and child
+    // patches included, not each of its requests (82 fired beside 122 applied, 2026-12-31). Cost is the same priced root estimate as doctor's line.
+    const claudeApplied = new Set(router('prepared').filter(r => r['routed'] === true).map(r => step(r, 'agent_id'))).size;
     const codexApplied = phase('codex_route_applied').filter(r => r['applied'] === true);
     if (codexSteps.size || codexJev.size || phase('codex_router_skipped').length) {
       // A decision can cover multiple sends. Count each provider request and each Jev call once,
@@ -377,10 +383,21 @@ export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
         'Resolve missing, duplicate or failed requests before comparing totals. Include separate Gate and Compact usage when enabled.');
     }
     const net = saved - rewrite - jev, unknown = unknownUsage > 0 || unknownEvidence.size > 0 || unknownJev > 0;
+    // The one causal figure: lowered turns against the one in ten of them the Router left unrouted, chosen by turn id.
+    const measured = input.effect ? effectEstimate(input.effect) : null;
+    if (input.effect) {
+      const all = Object.values(input.effect.strata), turns = (arm: 'applied' | 'holdout') => all.reduce((n, s) => n + s[arm].turns, 0);
+      const since = input.effect.since.slice(0, 10), conclusive = measured !== null && measured.comparedHoldout >= EFFECT_MIN_HOLDOUT && Math.abs(measured.savedUsd) > measured.marginUsd;
+      say(!conclusive ? 'info' : measured.savedUsd > 0 ? 'ok' : 'warn',
+        `router_effect: since ${since}, ${turns('applied')} lowered root turns applied and ${turns('holdout')} held out unrouted (1 in ${HOLDOUT_ONE_IN}, by turn id); ` + (measured
+          ? `${measured.comparedApplied} applied turns cost $${measured.appliedUsd.toFixed(2)} where the ${measured.comparedHoldout} held-out turns of the same efforts put them at $${measured.wouldCostUsd.toFixed(2)} unrouted: ${usd(measured.savedUsd)} ± $${measured.marginUsd.toFixed(2)} (95%), ${rate(measured.savedUsd, measured.wouldCostUsd)}; output tokens ${Math.round(measured.appliedOutput)} against ${Math.round(measured.wouldOutput)}. ${conclusive ? 'Randomized comparison at list prices' : `Not conclusive yet: it takes ${EFFECT_MIN_HOLDOUT} held-out turns and an interval clear of zero`}.`
+          : 'no effort pair has two turns in each group yet, so nothing is compared.'),
+        'Lowered root turns cost more than the held-out ones at the same efforts; report this line before relying on root effort routing.');
+    }
     say(unknown ? 'warn' : !switched ? sessions.size ? 'ok' : 'info' : net < 0 ? 'fail' : 'ok',
       (unknown ? `router_cost: unknown/untracked -- ${unknownUsage} requests with incomplete usage; ${incomplete.size} sessions excluded from savings and losses; ${unknownEvidence.size} sessions missing TTL, price or prefix evidence; ${unknownJev} Jev calls without recorded cost` : !switched ? `router_cost: no routed root model switch among ${router('root_result').length} root requests; Jev cost $${jev.toFixed(4)}` : `router_cost: ${switched} routed root requests off their turn's baseline model over ${switches} switches; net ${usd(net)} at observed TTL write prices, actual prefix growth, minus Jev $${jev.toFixed(4)} (${rate(net, spend)} of root spend $${spend.toFixed(2)}); list-price estimate, not A/B`) + (codexSteps.size ? `; ${codexSteps.size} Codex provider requests tracked, Jev cost $${codexJevCost.toFixed(4)}; Codex switching savings not estimated` : ''),
       unknown ? 'Record complete usage, TTL splits, adjacent request prefixes and Jev usage before judging root model switching costs.' : net < 0 ? 'Root model switching cost more than it saved at the observed TTL; report it with this line before relying on root model routing.' : 'This comparison uses observed counters at list prices; it does not measure a causal routing benefit.', 'router',
-      { fired: new Set([...routerEvents.values()].flatMap(rows => rows.filter(r => r['sent'] === true).map(routerDecisionKey))).size + codexJev.size, applied: claudeApplied + codexApplied.length, effect: !unknown && switched ? net : null, regression: mismatched.length + codexMismatch.length + released.length + (!unknown && switched && net < 0 ? 1 : 0) });
+      { fired: new Set([...routerEvents.values()].flatMap(rows => rows.filter(r => r['sent'] === true).map(routerDecisionKey))).size + codexJev.size, applied: claudeApplied + codexApplied.length, effect: measured ? measured.savedUsd : !unknown && switched ? net : null, regression: mismatched.length + codexMismatch.length + released.length + (!unknown && switched && net < 0 ? 1 : 0) });
 
     const routedSpawns = new Set(rs.filter(r => isRouter(r) && String(r['event']).startsWith('spawn')).map(r => str(r['tool_use_id'])).filter(Boolean));
     const unrouted = posts.filter(r => !str(sub(r, 'caller')['agent_id']) && !OWNED_AGENT_NAMES.includes(str(r['subagent_type']) ?? '') && !routedSpawns.has(str(r['tool_use_id'])));
@@ -399,7 +416,7 @@ export const activityChecks = (input: ActivityInput): ActivityCheck[] => {
     delete routerFeature.feature;
     out.push({ feature: 'router', metrics: routerFeature.metrics!, level: worst.level,
       message: `router_activity: ${worst.message}`, action: worst.action });
-    routerChecks.set(routerKey, { records: routerRecords, checks: out.slice(firstRouter) });
+    routerChecks.set(routerKey, { records: routerRecords, effect: effectKey, checks: out.slice(firstRouter) });
   }
 
   if (input.traces.claude) {

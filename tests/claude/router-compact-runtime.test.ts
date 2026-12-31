@@ -13,13 +13,13 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router root turn 
   it.each([
     { name: 'keeps a routed effort on the requests after the compaction', capability: 'complex',
       before: Array<string>(3).fill('claude-opus-5-5:medium'), after: Array<string>(3).fill('claude-opus-5-5:medium') },
-    // A fresh process has seen no prefix, so the downgrade is held for its unknown cost; after the compaction no model
-    // has a warm cache, and the turn moves to its selection.
-    { name: 'moves a switch held for its cache cost once the compaction leaves no cache warm', capability: 'mechanical',
-      before: Array<string>(3).fill('claude-opus-5-5:medium'), after: Array<string>(3).fill('claude-haiku-5-5:medium') },
-    // The host sends a turn's effort from its first request to its last: the switch runs on it, not on its own answer.
-    { name: 'moves that switch on the effort the turn started on, and records it', capability: 'mechanical', own: 'Strong reasoning',
-      before: Array<string>(3).fill('claude-opus-5-5:high'), after: Array<string>(3).fill('claude-haiku-5-5:high') },
+    // A fresh process has seen no prefix, so the downgrade is held for its unknown cost. The compaction leaves no cache
+    // warm, and the next turn starts on the baseline: the switch stays held, or the baseline would write the context again.
+    { name: 'keeps a switch held for its cache cost on the baseline after the compaction', capability: 'mechanical',
+      before: Array<string>(3).fill('claude-opus-5-5:medium'), after: Array<string>(3).fill('claude-opus-5-5:medium') },
+    // The host sends a turn's effort from its first request to its last: the rest of the turn is recorded on it.
+    { name: 'keeps that turn on the effort it started on, and records it', capability: 'mechanical', own: 'Strong reasoning',
+      before: Array<string>(3).fill('claude-opus-5-5:high'), after: Array<string>(3).fill('claude-opus-5-5:high') },
   ])('$name', async scenario => {
     const temp = mkdtempSync(join(tmpdir(), 'jev-router-compact-'));
     const home = join(temp, 'home'); const config = join(home, '.claude'); const cwd = join(temp, 'project'); const trace = join(temp, 'trace');
@@ -93,6 +93,10 @@ describe.skipIf(process.env['JEV_CLAUDE_E2E'] !== '1')('Claude Router root turn 
       expect(records.filter(r => r.event === 'context_reset'), diagnostic).toMatchObject([{ scope: 'root', index: 3, continued: 1 }]);
       expect(records.filter(r => r.event === 'root_resume'), diagnostic).toMatchObject([{ index: 3, reason: 'context_reset' }]);
       expect(records.filter(r => r.event === 'root_stop'), diagnostic).toEqual([]);
+      // A turn whose effort was lowered is measured: its totals reach the ledger beside the trace directory as it ends.
+      const effect = records.filter(r => r.event === 'turn_effect'), ledger = join(temp, 'router-effect.json');
+      expect(effect, diagnostic).toMatchObject([{ arm: 'applied', requests: STEPS }]);
+      expect(Object.values(JSON.parse(readFileSync(ledger, 'utf8')).strata), existsSync(ledger) ? diagnostic : 'no ledger').toMatchObject([{ applied: { turns: 1, requests: STEPS }, holdout: { turns: 0 } }]);
       // The transcript's api-request rows say each request after the reset ran with the pair the host sent.
       expect(records.filter(r => r.event === 'root_result' && r.index >= 3).map(r => `${r.requested}:${r.observed_effort}`), diagnostic).toEqual(scenario.after);
       expect(records.filter(r => r.event === 'root_result').map(r => `${r.requested}:${r.requested_effort}`), diagnostic).toEqual([...scenario.before, ...scenario.after]);
