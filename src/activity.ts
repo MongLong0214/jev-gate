@@ -591,7 +591,7 @@ export const loadActivity = (opts: { traceDir: string | null; traceDirs?: readon
   events.sort((a, b) => b.at.localeCompare(a.at));
   const now = opts.now ?? new Date();
   const liveness = opts.host === 'codex' ? null : readLiveness(opts.env);
-  const effect = opts.host === 'codex' ? null : readEffectLedger(opts.env);
+  const effect = opts.host === 'codex' ? null : readEffectLedger(traceDirs.find(source => source.host === 'claude')?.dir);
   const host = opts.host ?? (hosts.size > 1 ? 'mixed' : hosts.has('codex') ? 'codex' : 'claude');
   let credit: ActivitySnapshot['credit'] = { exhausted: false, at: null };
   if (assessed?.rec['assessment'] === 'payment_required') credit = { exhausted: true, at: assessed.at };
@@ -606,7 +606,7 @@ export const loadActivity = (opts: { traceDir: string | null; traceDirs?: readon
   };
   // The day summary rescans every record of the day: in a real 48 h history it was two thirds of each dashboard rebuild.
   // While records stream in, a dashboard reuses it for up to CHECKS_MS, then computes it once more (`due`).
-  const memo = opts.checks, settings = `${recording}|${keyPresent}`;
+  const memo = opts.checks, settings = `${recording}|${keyPresent}|${JSON.stringify(effect)}`;
   const fresh = !memo || memo.settings !== settings || now.getTime() - memo.at >= CHECKS_MS || now.getTime() >= memo.edge;
   if (memo) { if (fresh) Object.assign(memo, { at: now.getTime(), settings, checks: {}, due: Infinity }); else memo.due = memo.at + CHECKS_MS; }
   const checksOf = (only?: Host): ActivityCheck[] => {

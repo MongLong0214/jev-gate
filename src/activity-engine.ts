@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { effectLedgerPath } from './router-effect-store.js';
 import { existsSync, statSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
@@ -45,7 +46,9 @@ export const activityHandler = (sources: DashboardSources) => {
     edges.set(dir, { records, until });
     return until;
   };
-  const preferenceStamp = (): string => [recordingPath(sources.env), credentialsPath(sources.env)].map(path => {
+  // The Router's measurement ledger changes without a trace record of its own.
+  const effectFile = sources.host === 'codex' ? undefined : sources.traceDirs?.find(source => source.host === 'claude')?.dir ?? (sources.host === 'claude' || sources.host === undefined ? sources.traceDir : undefined);
+  const preferenceStamp = (): string => [recordingPath(sources.env), credentialsPath(sources.env), ...(effectFile ? [effectLedgerPath(effectFile)] : [])].map(path => {
     try { const stat = statSync(path, { throwIfNoEntry: false }); return stat ? `${stat.ino}:${stat.mtimeMs}:${stat.size}` : ''; } catch { return ''; }
   }).join('|');
   return {

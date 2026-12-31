@@ -513,19 +513,29 @@ describe('activity: router_cost', () => {
     expect(c.level).toBe('warn'); expect(c.message).toContain('missing TTL, price or prefix evidence'); expect(c.message).not.toContain('net ');
   });
 
-  it('reports the randomized measurement of lowered turns, and calls it only once it is conclusive', () => {
+  it('reports the randomized measurement of lowered turns apart from the 24-hour figures, and calls it only once it is conclusive', () => {
     const rows = [router('root', { sent: true, turn: 't1', from: { model: 'claude-opus-5-5', effort: 'high' }, patch: { effort: 'low' } })];
     const sums = (turns: number, each: number, spread = 0.1) => ({ turns, requests: turns * 3, output: turns * 500, usd: turns * each, usdSquares: turns * (each * each + spread * spread) });
-    const ledger = (applied: number, holdout: number, a: number, h: number) => ({ version: 1 as const, since: '2026-12-31T01:00:00.000Z', strata: { 'claude-opus-5-5:xhigh>low': { applied: sums(applied, a), holdout: sums(holdout, h) } } });
+    const ledger = (applied: number, holdout: number, a: number, h: number, spread = 0.1) => ({ version: 1 as const, since: '2026-12-31T01:00:00.000Z', warmup: 10, strata: { 'claude-opus-5-5:xhigh>low': { applied: sums(applied, a, spread), holdout: sums(holdout, h, spread) } } });
     expect(run(rows).some(c => c.message.startsWith('router_effect'))).toBe(false);
+    expect(check(run(rows), 'router_cost').metrics).not.toHaveProperty('measured');
     const early = check(run(rows, { effect: ledger(40, 4, 0.5, 1.5) }), 'router_effect');
-    expect(early).toMatchObject({ level: 'info', message: expect.stringContaining('40 lowered root turns applied and 4 held out unrouted (1 in 10, by turn id)') });
+    expect(early).toMatchObject({ level: 'info', message: expect.stringContaining('since 2026-12-31, 40 lowered root turns applied and 4 held out unrouted (1 in 10, by turn id)') });
     expect(early.message).toContain('40 applied turns cost $20.00 where the 4 held-out turns of the same efforts put them at $60.00 unrouted: +$40.00'); expect(early.message).toContain('Not conclusive yet');
-    expect(check(run(rows, { effect: ledger(40, 4, 0.5, 1.5) }), 'router_cost').metrics?.effect).toBeCloseTo(40);
+    // The 24-hour switching estimate keeps its own figure: the measurement is another field with its start date and interval.
+    const metrics = check(run(rows, { effect: ledger(40, 4, 0.5, 1.5) }), 'router_cost').metrics!;
+    expect(metrics.effect).toBeNull();
+    expect(metrics.measured).toMatchObject({ since: '2026-12-31T01:00:00.000Z', applied: 40, holdout: 4, conclusive: false }); expect(metrics.measured!.savedUsd).toBeCloseTo(40); expect(metrics.measured!.marginUsd).toBeGreaterThan(0);
     const proven = check(run(rows, { effect: ledger(300, 30, 0.5, 1.5) }), 'router_effect');
     expect(proven).toMatchObject({ level: 'ok', message: expect.stringContaining('Randomized comparison at list prices') }); expect(proven.message).toContain('66.7%');
+    expect(check(run(rows, { effect: ledger(300, 30, 0.5, 1.5) }), 'router_cost').metrics!.measured).toMatchObject({ conclusive: true });
     expect(check(run(rows, { effect: ledger(300, 30, 1.5, 0.5) }), 'router_effect')).toMatchObject({ level: 'warn', action: expect.stringContaining('cost more') });
     expect(check(run(rows, { effect: ledger(3, 1, 0.5, 1.5) }), 'router_effect')).toMatchObject({ level: 'info', message: expect.stringContaining('nothing is compared') });
+    // Equal costs in both groups are no loss, however the sums round.
+    expect(check(run(rows, { effect: ledger(425, 51, 0.06604, 0.06604, 0) }), 'router_effect')).toMatchObject({ level: 'info', message: expect.stringContaining('Not conclusive yet') });
+    const warming = check(run(rows, { effect: { version: 1, since: '2026-12-31T01:00:00.000Z', warmup: 4, strata: {} } }), 'router_effect');
+    expect(warming).toMatchObject({ level: 'info', message: expect.stringContaining('4 of the 10 lowered root turns before holding out begins') });
+    expect(check(run(rows, { effect: { version: 1, since: '2026-12-31T01:00:00.000Z', warmup: 4, strata: {} } }), 'router_cost').metrics).not.toHaveProperty('measured');
   });
   it('subtracts one recorded Jev charge, joining intent and duplicate late usage to the same root call', () => {
     const rows = result('claude-haiku-5-5', { input: 0, output: 2000, cache_read: 0, cache_creation: 0 }, 5);

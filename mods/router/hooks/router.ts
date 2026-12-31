@@ -18,7 +18,7 @@ import { providerPrice } from '../../../src/provider-prices.js';
 import { CACHE_REACH, costHold, routeCost, TURN_HORIZON } from '../../../src/route-cost.js';
 import { claudeEffortCache, effortCacheHit, type ClaudeCacheCapability } from '../../../src/claude-cache.js';
 import { parseDispatchMarker } from '../../../src/claude-dispatch.js';
-import { addEffectTurn, heldOut, HOLDOUT_AFTER, parseEffectLedger, type EffectArm, type EffectLedger } from '../../../src/router-effect.js';
+import { addEffectTurn, addWarmupTurn, effectReady, heldOut, parseEffectLedger, type EffectArm, type EffectLedger } from '../../../src/router-effect.js';
 import { ROUTER_HOOK_VERSION } from './version.js';
 
 /**
@@ -63,7 +63,10 @@ export interface RouterEngine extends Transport {
   /** This session's root context, kept across a resume like the root record. */
   loadContext?: () => Promise<unknown>;
   saveContext?: (context: RootContext, sessionId: string) => Promise<void>;
-  /** The measurement ledger of lowered and held-out root turns (src/router-effect.ts), shared by every session. */
+  /**
+   * The measurement ledger of lowered and held-out root turns (src/router-effect.ts), shared by every session. A load
+   * resolves null where there is no file yet and rejects where there is one it may not use, or recording is off.
+   */
   loadEffect?: () => Promise<unknown>;
   saveEffect?: (ledger: EffectLedger) => Promise<void>;
   /** #277: whether each model's last root effort change, in any session, read the cache. */
@@ -201,11 +204,15 @@ const cacheSeen = (requested: string, observed: string | null, usage: unknown, e
  * The host flushes a turn's last response to its transcript after the hook returns, so that response states no cache
  * lifetime (119 of 631 root requests, 2026-12-28 to 12-31) and, being the newest, left every next turn's switch priced on
  * an unknown one (105 of 105 root decisions). The host sets one lifetime for a conversation's writes (all 624 observed
- * were 1 hour), so such a response keeps the one this model's earlier response in the same context showed.
+ * were 1 hour), so such a response keeps the one lifetime this model's earlier responses in the same context wrote at.
  */
-const keepTtl = (v: CacheObservation, previous: CacheObservation | null): CacheObservation =>
-  v.ttlMs === null && v.read !== null && previous?.ttlMs != null && !previous.ttlIsMinimum ? { ...v, ttlMs: previous.ttlMs } : v;
+const keepTtl = (v: CacheObservation, ttlMs: number | undefined): CacheObservation =>
+  v.ttlMs === null && v.read !== null && ttlMs !== undefined ? { ...v, ttlMs } : v;
+/** The one lifetime a response wrote all its cache tokens at; null when it wrote at both, stated only part, or wrote none. */
+const wholeTtl = (u: ReturnType<typeof normalizeUsage>): number | null =>
+  u.write === null || u.write5m === null || u.write1h === null || u.write5m + u.write1h !== u.write || u.write === 0 ? null : u.write5m === u.write ? 300_000 : u.write1h === u.write ? 3_600_000 : null;
 
+const EFFECT_WAIT_MS = 100;
 /** The four counts a response reports, and nothing else of it. Per step; overlapping totals are #45's to normalize. */
 const COUNTS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const;
 const countsOf = (usage: unknown): Record<string, number> | null => {
@@ -404,7 +411,9 @@ interface TurnRouting {
   /** The reasons that selection was made for, recorded when a context reset resumes it. */
   selectedReasons?: { model: string; effort: string };
   /** A turn whose effort the Router lowered, or held out of that for measurement: its requests' totals as they answer. */
-  effect?: { arm: EffectArm; stratum: string; requests: number; output: number; usd: number; whole: boolean };
+  effect?: { arm: EffectArm; stratum: string; model: string; effort: SymbolicEffort; sent: number; requests: number; output: number; usd: number; whole: boolean };
+  /** A lowered turn from before holding out began: counted toward its start, never compared. */
+  warmup?: boolean;
   /** A context reset put the selection back on the turn: the first step that applies it records the resume (readers join on it, not on the held decision). */
   resumed?: boolean;
   /** baseline_reach stopped the model: a context reset lifts that stop, as no baseline cache is left to reach. */
@@ -529,12 +538,24 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
   const notices = bounded<string, true>(MAX_TURNS);
   /** The last root request that got a response: when, on which model, and at which effort. */
   let effectSaving: Promise<void> = Promise.resolve();
-  /** The ledger's turns as this process first read them, plus its own since: holding out starts once routing is in use. */
-  let effectCount: Promise<number> | null = null;
-  const effectTurns = (engine: Partial<RouterEngine>): Promise<number> => effectCount ??= (async () => {
-    const ledger = parseEffectLedger(await engine.loadEffect?.());
-    return ledger ? Object.values(ledger.strata).reduce((n, s) => n + s.applied.turns + s.holdout.turns, 0) : 0;
-  })().catch(() => 0);
+  /**
+   * The measurement ledger as this process last read or wrote it: `{ ledger: null }` where no file exists yet, null where
+   * it cannot be used (unread so far, unreadable, not a ledger, recording off). No request waits on it: a turn decided
+   * before the first read settles is not measured.
+   */
+  let effect: { ledger: EffectLedger | null } | null = null;
+  let effectRead: Promise<void> | null = null;
+  const readEffect = async (engine: Partial<RouterEngine>): Promise<{ ledger: EffectLedger | null } | null> => {
+    if (!engine.loadEffect || !engine.saveEffect) return null;
+    try {
+      const raw = await engine.loadEffect();
+      if (raw === null) return { ledger: null };
+      const ledger = parseEffectLedger(raw);
+      return ledger ? { ledger } : null;
+    } catch { return null; }
+  };
+  /** Each response's one write lifetime, by epoch and model, while every response of that model in the epoch wrote at one. */
+  const wroteAt = new Map<string, number | null>();
   let lastRoot: { at: number; model: string; effort: SymbolicEffort | null; cache: RoutingCache } | null = null;
   /** The effort the last root turn arrived with, before any patch; null before the session's first turn. */
   const rootCaches = new ModelCache();
@@ -781,8 +802,10 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       // One lowered turn in ten runs unrouted, picked by its id alone: the group the lowered ones are measured against.
       // A turn that also moves the model is not measured: the baseline's rewrite on the way back falls in a later turn.
       const lowers = result.ok && cached.patch.model === undefined && isSymbolicEffort(t.baseline.effort) && isSymbolicEffort(cached.patch.effort) && effortIndex(cached.patch.effort) < effortIndex(t.baseline.effort) && costReason !== 'upgrade_allowed';
-      const arm: EffectArm | null = !lowers || live.aborted || t.stopped ? null : heldOut(turnId) && await within(effectTurns(engine), live) >= HOLDOUT_AFTER ? 'holdout' : 'applied';
-      if (arm) t.effect = { arm, stratum: `${id}:${t.baseline.effort}>${cached.patch.effort}`, requests: 0, output: 0, usd: 0, whole: true };
+      const measured = lowers && !live.aborted && !t.stopped && effect !== null, randomized = measured && effectReady(effect!.ledger);
+      const arm: EffectArm | null = !randomized ? null : heldOut(turnId) ? 'holdout' : 'applied';
+      if (measured && !randomized) t.warmup = true;
+      if (arm && isSymbolicEffort(t.baseline.effort) && isSymbolicEffort(cached.patch.effort)) t.effect = { arm, stratum: `${id}:${t.baseline.effort}>${cached.patch.effort}`, model: id, effort: arm === 'holdout' ? t.baseline.effort : cached.patch.effort, sent: 0, requests: 0, output: 0, usd: 0, whole: true };
       if (!live.aborted && !t.stopped && arm !== 'holdout') { t.patch = cached.patch; if (result.ok) { t.selected = decision.patch as RoutingPatch; t.selectedReasons = decision.reasons; } }
       if (!Object.keys(t.patch).length && !Object.keys(t.selected ?? {}).length) t.stopped = true;
       log(engine, { event: 'root', scope: 'root', boundary: 'host_hook', turn: turnId, ...(notices.has(turnId) ? { turn_source: 'task_notification' } : {}), context_chars: context?.length ?? 0, from: { model: t.baseline.model, effort: t.baseline.effort ?? null },
@@ -1348,8 +1371,9 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
   const atSentEffort = (t: TurnRouting, selected: RoutingPatch): RoutingPatch => {
     const sent = t.sentEffort;
     if (t.selectedReasons) t.selectedReasons = { model: selected.model !== undefined ? 'baseline_return' : t.selectedReasons.model,
-      effort: !isSymbolicEffort(sent) || sent === turnEffort(t.baseline, selected) ? t.selectedReasons.effort : 'turn_effort' };
-    if (!isSymbolicEffort(sent)) { const { model: _held, ...own } = selected; return own; }
+      effort: sent === turnEffort(t.baseline, selected) ? t.selectedReasons.effort : 'turn_effort' };
+    // A first request that named no effort ran at the host's own: there is none of the selection's to go on with.
+    if (!isSymbolicEffort(sent)) return {};
     // An effort the turn was sent at on another model is not one to name on a baseline that does not take it.
     return sent !== t.baseline.effort && pairValid(t.baseline.model, sent) ? { effort: sent, effortEdit: { kind: 'set', value: sent } } : {};
   };
@@ -1357,7 +1381,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     let continued = 0;
     if (agentId) { const c = loopOf(agentId); if (c) { c.controller.abort(); c.controller = new AbortController(); delete c.cache; delete c.cacheUnseen; delete c.step; delete c.cacheEffort; c.cachePreserved = false; } }
     else {
-      cacheEpoch++; rootCaches.clear(); rootCache = null; lastRoot = null;
+      cacheEpoch++; rootCaches.clear(); wroteAt.clear(); rootCache = null; lastRoot = null;
       // No cache is warm for any model after a reset, so the warm-effort floor no longer applies and an assessed turn
       // goes on with its effort; its model switch does not (atSentEffort).
       // A part a pin already stopped is no continuation: a turn left with none is native, as without a selection.
@@ -1365,7 +1389,8 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
         const s = !t.stopped && !t.pending && t.selected ? atSentEffort(t, t.selected) : undefined;
         if (s) { t.warmEffort = null; t.baselineSeq = undefined; if (t.reached) t.reached = t.modelStopped = false; }
         if (s && !t.effortStopped && (s.effort !== undefined || s.effortEdit !== undefined)) { t.patch = s; t.resumed = true; continued++; }
-        else { if (!t.stopped) t.stopReason = 'context_reset'; t.stopped = true; t.controller.abort(); }
+        // Only an assessment still under way is cancelled: a decided turn's signal also carries its return to the session's own pair.
+        else { if (!t.stopped) t.stopReason = 'context_reset'; t.stopped = true; if (t.pending) t.controller.abort(); }
       }
     }
     return continued;
@@ -1400,6 +1425,9 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
   ): AsyncGenerator<C, R | void> {
     const startedAt = engine.now();
     noteMessages(engine, e);
+    // Read beside a turn's first step, never awaited by it: another session's turns, a removed file and the recording
+    // switch reach this process by its next turn.
+    if (e.agentId === undefined && rootEnabled && (e.index === 0 || !effectRead)) effectRead = readEffect(engine).then(v => { effect = v; });
     const own = session.signal;
     const known = e.agentId === undefined ? turns.get(e.turnId) : undefined;
     const deadline = known?.pending ? known.deadline : startedAt + config.timeoutMs;
@@ -1454,6 +1482,10 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       const applied = patch ? applyEffort({ ...e, ...(patch.model ? { model: patch.model } : {}), ...(patch.effort ? { effort: patch.effort } : {}) }, patch.effortEdit) : e;
       const turn = e.agentId === undefined && e.index === 0 ? turns.get(e.turnId) : undefined;
       if (turn) turn.sentEffort ??= applied.effort;
+      // A measured turn counts every request it sends, and only as the pair its group names: the lowered effort, or the
+      // host's own for a held-out turn. Any other request (a pin, a restore, a fallback) leaves the turn unmeasured.
+      const fx = e.agentId === undefined ? turns.get(e.turnId)?.effect : undefined;
+      if (fx) { fx.sent++; if (cacheId(applied.model) !== fx.model || (fx.arm === 'holdout' ? patch !== null || applied.effort !== undefined && applied.effort !== fx.effort : applied.effort !== fx.effort)) fx.whole = false; }
       const child = e.agentId ? children.get(e.agentId) : undefined;
       if (child && !own.aborted) child.lastApplied = { model: applied.model, ...(applied.effort !== undefined ? { effort: applied.effort } : {}) };
       log(engine, { event: 'model_request', hook_version: ROUTER_HOOK_VERSION, turn: e.turnId, index: e.index, agent_id: e.agentId ?? null,
@@ -1520,10 +1552,10 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       if (rootRecord && (rootRecord.routed?.model !== routed.model || rootRecord.routed.effort !== routed.effort)) rootRecord = { ...rootRecord, routed };
       const seq = ++rootSeq;
       const fx = turns.get(e.turnId)?.effect;
-      if (fx && (seen === null || !answeredBy(asked, seen))) fx.whole = false;
+      if (fx && (seen === null || !answeredBy(asked, seen) || cacheId(asked) !== fx.model || observation?.effort != null && observation.effort !== fx.effort)) fx.whole = false;
       // A response without usage tells nothing new: the model's earlier observation still bounds its cache, which that
       // request could only have refreshed. Without one, its cache is unknown rather than cold.
-      if (seen === null ? !rootCaches.get(cacheId(asked), String(cacheEpoch)) : !answeredBy(asked, seen)) { const other = cacheSeen(asked, seen, accounted?.usage, String(cacheEpoch), startedAt); rootCaches.observe({ ...keepTtl(other, rootCaches.get(other.model, String(cacheEpoch))), seq }); }
+      if (seen === null ? !rootCaches.get(cacheId(asked), String(cacheEpoch)) : !answeredBy(asked, seen)) { const other = cacheSeen(asked, seen, accounted?.usage, String(cacheEpoch), startedAt); rootCaches.observe({ ...keepTtl(other, wroteAt.get(`${cacheEpoch}:${other.model}`) ?? undefined), seq }); }
       // Only a response the asked model gave wrote the cache a later turn on that model reads.
       if (seen !== null && answeredBy(asked, seen)) {
         const id = cacheId(asked);
@@ -1538,13 +1570,21 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
           log(engine, { event: 'effort_cache', scope: 'root', turn: e.turnId, index: e.index, model: id, hit, floor_restored: hit === false, ttl_known: previous.ttlMs !== null, miss_cause: 'unknown' });
         }
         const counts = countsOf(accounted?.usage);
-        const kept = keepTtl(cacheSeen(asked, seen, accounted?.usage, String(cacheEpoch), startedAt), previous);
+        const wroteKey = `${cacheEpoch}:${id}`, carried = wroteAt.get(wroteKey) ?? undefined;
+        const kept = keepTtl(cacheSeen(asked, seen, accounted?.usage, String(cacheEpoch), startedAt), carried);
         rootCaches.observe({ ...kept, effort: isSymbolicEffort(sent) ? sent : null, seq });
+        // Only a response that states every write token's lifetime says what the model's cache is kept at; one that
+        // wrote at both ends the carrying for this context.
+        const stated = nextUsage.write !== null && nextUsage.write5m !== null && nextUsage.write1h !== null && nextUsage.write5m + nextUsage.write1h === nextUsage.write;
+        const ttl = wholeTtl(nextUsage);
+        if (stated && nextUsage.write! > 0 && wroteAt.get(wroteKey) !== null) wroteAt.set(wroteKey, ttl !== null && (carried === undefined || carried === ttl) ? ttl : null);
         if (fx) {
-          // A response that states no lifetime is priced at the one its model's cache is kept at.
-          const split = nextUsage.write5m === null && nextUsage.write !== null && kept.ttlMs !== null ? { ...nextUsage, write5m: kept.ttlMs === 300_000 ? nextUsage.write : 0, write1h: kept.ttlMs === 300_000 ? 0 : nextUsage.write } : nextUsage;
-          const usd = split.coverage === 'complete' ? usageCost(split, providerPrice('claude', id, split.input! + split.read! + split.write!)).usd : null;
-          if (usd === null) fx.whole = false; else { fx.requests++; fx.output += split.output!; fx.usd += usd; }
+          // A response that states no lifetime at all is priced at the one its model's earlier responses all wrote at.
+          const silent = nextUsage.write !== null && nextUsage.write5m === null && nextUsage.write1h === null;
+          const split = stated ? nextUsage : silent && nextUsage.write === 0 ? { ...nextUsage, write5m: 0, write1h: 0 }
+            : silent && carried !== undefined ? { ...nextUsage, write5m: carried === 300_000 ? nextUsage.write : 0, write1h: carried === 300_000 ? 0 : nextUsage.write } : null;
+          const usd = split?.coverage === 'complete' ? usageCost(split, providerPrice('claude', id, split.input! + split.read! + split.write!)).usd : null;
+          if (usd === null || split == null) fx.whole = false; else { fx.requests++; fx.output += split.output!; fx.usd += usd; }
         }
         lastRoot = { at: engine.now(), model: asked, effort: isSymbolicEffort(sent) ? sent : null,
           cache: { model: asked, ageMs: 0, epoch: String(cacheEpoch), ttlMs: kept.ttlMs, output: normalizeUsage('claude', accounted?.usage).output, input: counts?.['input_tokens'] ?? null, read: counts?.['cache_read_input_tokens'] ?? null, write: counts?.['cache_creation_input_tokens'] ?? null } };
@@ -1932,18 +1972,18 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
           currentRootTurn = null;
           if (engine) saveContext(engine);
         }
-        const fx = turns.get(e.turnId)?.effect;
-        // A turn with a request that could not be priced is left out of both groups alike.
-        if (engine && fx?.whole && fx.requests > 0) {
-          log(engine, { event: 'turn_effect', scope: 'root', turn: e.turnId, arm: fx.arm, stratum: fx.stratum, requests: fx.requests, output: fx.output, usd: fx.usd });
-          const { loadEffect, saveEffect } = engine;
-          // Sessions share the file without a lock: two turns ending together can lose one of them, in either group alike.
-          if (loadEffect && saveEffect) effectSaving = effectSaving.then(async () => {
-            const next = addEffectTurn(parseEffectLedger(await loadEffect()), new Date().toISOString(), fx.stratum, fx.arm, fx);
-            if (next) await saveEffect(next);
-          }).catch(() => undefined);
-          effectCount = effectTurns(engine).then(n => n + 1);
-        }
+        const ended = turns.get(e.turnId), fx = ended?.effect;
+        // A turn with a request that failed, was interrupted or could not be priced is left out of both groups alike.
+        const counted = fx?.whole && fx.requests > 0 && fx.requests === fx.sent ? fx : undefined;
+        if (engine && counted) log(engine, { event: 'turn_effect', scope: 'root', turn: e.turnId, arm: counted.arm, stratum: counted.stratum, requests: counted.requests, output: counted.output, usd: counted.usd });
+        // Sessions share the file without a lock: two turns ending together can lose one of them, in either group alike.
+        // What was read is what is extended: a file that is not a ledger is never replaced, and a failed write counts nothing.
+        if (engine && (counted || ended?.warmup)) effectSaving = effectSaving.then(async () => {
+          const read = await readEffect(engine);
+          const next = !read ? null : counted ? addEffectTurn(read.ledger, counted.stratum, counted.arm, counted) : addWarmupTurn(read.ledger, new Date().toISOString());
+          if (next) await engine.saveEffect!(next);
+          effect = next ? { ledger: next } : read;
+        }).catch(() => { effect = null; effectRead = null; });
         retire(e.turnId, 'turn_end');
       }
       else {
@@ -1963,7 +2003,10 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     /** The queued root record and context saves, settled: a closing process waits on them so its last turn's land. */
     saved: async (engine?: Partial<RouterEngine>): Promise<void> => {
       if (engine) saveContext(engine);
-      await rootSaving; await effectSaving;
+      await rootSaving;
+      // Optional measurement cannot hold the session's end on unavailable host I/O.
+      const stop = new AbortController();
+      await Promise.race([effectSaving, engine?.sleep ? engine.sleep(EFFECT_WAIT_MS, stop.signal).catch(() => undefined) : Promise.resolve()]); stop.abort();
       // A save that was pending when the session began to end and then failed has cleared its mark: queue it once more.
       if (engine) { saveContext(engine); await rootSaving; }
     },

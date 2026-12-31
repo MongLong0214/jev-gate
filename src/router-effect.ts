@@ -5,13 +5,16 @@
  * within the same baseline and target effort. The ledger keeps sums only: no prompt, path or answer.
  */
 export const HOLDOUT_ONE_IN = 10;
-/** Recorded turns before any is held out: a new installation, a bench cell and a scripted test route every turn. */
+/**
+ * Lowered turns before any is held out: a new installation, a bench cell and a scripted test route every turn. They are
+ * counted (`warmup`) and never compared: none of them could have been held out.
+ */
 export const HOLDOUT_AFTER = 10;
 export const EFFECT_MAX_STRATA = 64;
 export const EFFECT_MAX_BYTES = 64 * 1024;
 export type EffectArm = 'applied' | 'holdout';
 export interface EffectSums { turns: number; requests: number; output: number; usd: number; usdSquares: number }
-export interface EffectLedger { version: 1; since: string; strata: Record<string, Record<EffectArm, EffectSums>> }
+export interface EffectLedger { version: 1; since: string; warmup: number; strata: Record<string, Record<EffectArm, EffectSums>> }
 export interface EffectTurn { requests: number; output: number; usd: number }
 
 /** FNV-1a over the turn id: the same turn is always in the same group, whatever process asks. */
@@ -22,33 +25,46 @@ export const heldOut = (turnId: string): boolean => {
   return (h >>> 8) % HOLDOUT_ONE_IN === 0;
 };
 
-const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0;
+const BOUND = 1e12;
+const count = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && v >= 0 && v <= BOUND;
+const whole = (v: unknown): v is number => count(v) && Number.isInteger(v);
+/** Sums no set of priced turns could have left are refused: they would be compared as if measured. */
 const sums = (v: unknown): EffectSums | null => {
   const o = v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
   const { turns, requests, output, usd, usdSquares } = o;
-  return count(turns) && count(requests) && count(output) && count(usd) && count(usdSquares) && Number.isSafeInteger(turns) ? { turns, requests, output, usd, usdSquares } : null;
+  if (!whole(turns) || !whole(requests) || !whole(output) || !count(usd) || !count(usdSquares)) return null;
+  if (turns === 0 ? requests + output + usd + usdSquares !== 0 : requests < turns || usdSquares * turns < usd * usd * (1 - 1e-9) || usdSquares > usd * usd * (1 + 1e-9)) return null;
+  return { turns, requests, output, usd, usdSquares };
 };
+/** Null for anything but a whole ledger of this version: a reader never repairs one, and a writer never replaces it. */
 export const parseEffectLedger = (v: unknown): EffectLedger | null => {
   const o = v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {};
-  const strata = o['strata'];
-  if (o['version'] !== 1 || typeof o['since'] !== 'string' || !strata || typeof strata !== 'object' || Array.isArray(strata)) return null;
+  const strata = o['strata'], warmup = o['warmup'];
+  if (o['version'] !== 1 || typeof o['since'] !== 'string' || o['since'].length > 64 || !whole(warmup) || warmup > HOLDOUT_AFTER || !strata || typeof strata !== 'object' || Array.isArray(strata)) return null;
+  const entries = Object.entries(strata as Record<string, unknown>);
+  if (entries.length > EFFECT_MAX_STRATA) return null;
   const out: EffectLedger['strata'] = {};
-  for (const [key, value] of Object.entries(strata as Record<string, unknown>).slice(0, EFFECT_MAX_STRATA)) {
+  for (const [key, value] of entries) {
     const applied = sums((value as Record<string, unknown> | null)?.['applied']), holdout = sums((value as Record<string, unknown> | null)?.['holdout']);
-    if (!applied || !holdout || key.length > 128) return null;
+    if (!applied || !holdout || !key || key.length > 128) return null;
     out[key] = { applied, holdout };
   }
-  return { version: 1, since: o['since'], strata: out };
+  // A turn is compared only once holding out has begun.
+  if (warmup < HOLDOUT_AFTER && entries.length) return null;
+  return { version: 1, since: o['since'], warmup, strata: out };
 };
+export const effectReady = (ledger: EffectLedger | null): boolean => ledger !== null && ledger.warmup >= HOLDOUT_AFTER;
+/** One more lowered turn before holding out begins; the ledger starts with the first. */
+export const addWarmupTurn = (ledger: EffectLedger | null, at: string): EffectLedger | null =>
+  effectReady(ledger) ? null : { version: 1, since: ledger?.since ?? at, warmup: (ledger?.warmup ?? 0) + 1, strata: {} };
 const EMPTY: EffectSums = { turns: 0, requests: 0, output: 0, usd: 0, usdSquares: 0 };
-/** Null when the turn cannot be counted: an invalid total, or a new stratum past the bound. */
-export const addEffectTurn = (ledger: EffectLedger | null, at: string, stratum: string, arm: EffectArm, turn: EffectTurn): EffectLedger | null => {
-  if (![turn.requests, turn.output, turn.usd].every(count) || turn.requests < 1 || !stratum || stratum.length > 128) return null;
-  const base = ledger ?? { version: 1 as const, since: at, strata: {} };
-  const own = base.strata[stratum] ?? { applied: EMPTY, holdout: EMPTY };
-  if (!base.strata[stratum] && Object.keys(base.strata).length >= EFFECT_MAX_STRATA) return null;
+/** Null when the turn cannot be counted: holding out has not begun, an invalid total, or a new stratum past the bound. */
+export const addEffectTurn = (ledger: EffectLedger | null, stratum: string, arm: EffectArm, turn: EffectTurn): EffectLedger | null => {
+  if (!ledger || !effectReady(ledger) || !whole(turn.requests) || !whole(turn.output) || !count(turn.usd) || turn.requests < 1 || !stratum || stratum.length > 128) return null;
+  const own = ledger.strata[stratum] ?? { applied: EMPTY, holdout: EMPTY };
+  if (!ledger.strata[stratum] && Object.keys(ledger.strata).length >= EFFECT_MAX_STRATA) return null;
   const s = own[arm];
-  return { ...base, strata: { ...base.strata, [stratum]: { ...own, [arm]: { turns: s.turns + 1, requests: s.requests + turn.requests, output: s.output + turn.output, usd: s.usd + turn.usd, usdSquares: s.usdSquares + turn.usd * turn.usd } } } };
+  return { ...ledger, strata: { ...ledger.strata, [stratum]: { ...own, [arm]: { turns: s.turns + 1, requests: s.requests + turn.requests, output: s.output + turn.output, usd: s.usd + turn.usd, usdSquares: s.usdSquares + turn.usd * turn.usd } } } };
 };
 
 export interface EffectEstimate {
@@ -80,3 +96,5 @@ export const effectEstimate = (ledger: EffectLedger): EffectEstimate | null => {
 };
 /** Held-out turns below this leave the interval too wide to call either way. */
 export const EFFECT_MIN_HOLDOUT = 30;
+/** A difference is called only when it clears its interval by the half cent the report rounds to: sums of equal costs differ by rounding alone. */
+export const effectConclusive = (e: EffectEstimate | null): e is EffectEstimate => e !== null && e.comparedHoldout >= EFFECT_MIN_HOLDOUT && Math.abs(e.savedUsd) - e.marginUsd >= 0.005;

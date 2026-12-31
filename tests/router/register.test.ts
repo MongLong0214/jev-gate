@@ -117,6 +117,31 @@ const spawnThrough = async (hooks: Map<string, Hook>, host: ReturnType<typeof fa
 };
 
 describe('register', () => {
+  // The measurement ledger is Router metadata like the trace: the one recording switch governs both.
+  it.each([
+    ['writes the measurement ledger beside the trace directory while recording is on', undefined, [{ version: 1, since: expect.any(String), warmup: 1, strata: {} }]],
+    ['writes no measurement ledger while recording is off', JSON.stringify({ version: 1, enabled: false }), []],
+  ])('%s', async (_name, recording, ledgers) => {
+    const host = fakeHost({ env: { TYPESAFE_API_KEY: FAKE_KEY }, files: recording ? { '/home/test/.config/jev-gate/auth/recording.json': recording } : {} });
+    const written: Array<[string, unknown]> = [];
+    host.$.fs.write = async (path: string, text: string) => { written.push([path, JSON.parse(text)]); };
+    const store = new Map<string, unknown>();
+    Object.assign(host.$, { store: { get: async (k: string) => store.get(k), set: async (k: string, v: unknown) => { store.set(k, v); }, keys: async () => [...store.keys()], delete: async (k: string) => { store.delete(k); } } });
+    Object.assign(host.$.session, { messages: async () => [] });
+    const hooks = await registered({ enabled: true });
+    const turn = { turnId: 't1', text: 'Rename the helper parseRow to parseRecord in src/rows.ts and update its two callers.' };
+    await hooks.get('turn.start')!(host.$, turn, async () => ({}));
+    const usage = { input_tokens: 10, output_tokens: 200, cache_read_input_tokens: 90_000, cache_creation_input_tokens: 1000, cache_creation: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 } };
+    const sent: Array<{ effort?: string }> = [];
+    const step = hooks.get('turn.step')!(host.$, { turnId: 't1', index: 0, model: 'claude-opus-5-5', effort: 'xhigh' },
+      withSignal(async function* (e: { model: string; effort?: string }) { sent.push(e); yield 'chunk'; return { usage: { ...usage, model: e.model } }; })) as AsyncGenerator<unknown>;
+    for (;;) if ((await step.next()).done) break;
+    await hooks.get('turn.complete')!(host.$, { turnId: 't1', reason: 'answer' }, async () => ({}));
+    await hooks.get('session.end')!(host.$, {}, async () => ({}));
+    // Routing itself does not depend on the switch.
+    expect(sent.map(e => e.effort)).toEqual(['low']);
+    expect(written.filter(([path]) => path.endsWith('router-effect.json'))).toEqual(ledgers.map(ledger => ['/router-effect.json', ledger]));
+  });
   it('keeps a confirmed fake Jev send unknown when every record write fails before any file exists', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'jev-router-loss-'));
     try {

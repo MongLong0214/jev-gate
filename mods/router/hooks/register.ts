@@ -100,15 +100,6 @@ const agentFile = async ($: EngineInterface, type: string): Promise<string | nul
   return null;
 };
 
-/** Beside the trace directory (src/router-effect-store.ts reads it there); null where that directory is not a real one. */
-const effectPath = async ($: EngineInterface): Promise<string | null> => {
-  const [home, state, trace] = await Promise.all([$.env.get('HOME'), $.env.get('XDG_STATE_HOME'), $.env.get('JEV_GATE_TRACE_DIR')]);
-  const traces = trace ?? (state || home ? `${state || `${home}/.local/state`}/jev-gate/claude/traces` : null);
-  if (!traces || !traces.startsWith('/')) return null;
-  const dir = traces.replace(/\/+$/, '').replace(/\/[^/]+$/, '');
-  try { const stat = await $.fs.stat(dir); return dir && !stat.isLink && stat.kind === 'dir' ? `${dir}/router-effect.json` : null; } catch { return null; }
-};
-
 // The native validator follows $ only within this file; the shared recorder receives plain callbacks.
 const recorderOf = ($: EngineInterface, state: RecordingState) => createRecorder({
   paths: async () => {
@@ -126,7 +117,7 @@ const recorderOf = ($: EngineInterface, state: RecordingState) => createRecorder
  * The host's `$` as the Router's engine. `$.env.get` takes literal names only (validate lists what a module reads),
  * so every variable is spelled out here and nowhere else.
  */
-const engineOf = ($: EngineInterface, log: RouterEngine['log']): RouterEngine => ({
+const engineOf = ($: EngineInterface, log: RouterEngine['log'], effectFile?: () => Promise<string | null>): RouterEngine => ({
   observation: async (agent, since, usage, until) => {
     const path = $.plugin.root + '/dist/router-observation-hook.js';
     const result = await $.process.run(['node', path, await $.session.id(), agent ?? '', String(since), JSON.stringify(usage), String(until ?? Infinity)], { timeoutMs: ROUTER_OBSERVATION_PROCESS_MS });
@@ -199,13 +190,20 @@ const engineOf = ($: EngineInterface, log: RouterEngine['log']): RouterEngine =>
     const keys = (await $.store.keys()).filter(k => k.startsWith(CONTEXT_KEY));
     for (const k of keys.slice(0, Math.max(0, keys.length - MAX_CONTEXT_RECORDS))) await $.store.delete(k);
   },
+  // Missing reads as null; anything else that is not a readable ledger file throws, so the Router neither measures nor replaces it.
   loadEffect: async () => {
-    const path = await effectPath($);
-    if (!path || !await $.fs.exists(path)) return null;
+    const path = await effectFile?.();
+    if (!path) throw new Error('measurement unavailable');
+    if (!await $.fs.exists(path)) return null;
     const stat = await $.fs.stat(path);
-    return stat.isLink || stat.kind !== 'file' || stat.size > EFFECT_MAX_BYTES ? null : JSON.parse(await $.fs.read(path));
+    if (stat.isLink || stat.kind !== 'file' || stat.size > EFFECT_MAX_BYTES) throw new Error('measurement ledger unavailable');
+    return JSON.parse(await $.fs.read(path));
   },
-  saveEffect: async ledger => { const path = await effectPath($); if (path) await $.fs.write(path, JSON.stringify(ledger)); },
+  saveEffect: async ledger => {
+    const path = await effectFile?.();
+    if (!path || await $.fs.exists(path) && (await $.fs.stat(path)).isLink) throw new Error('measurement unavailable');
+    await $.fs.write(path, JSON.stringify(ledger));
+  },
   effortCacheHits: async () => {
     const keys = (await $.store.keys()).filter(k => k.startsWith(EFFORT_KEY));
     return new Map(await Promise.all(keys.map(async k => [k.slice(EFFORT_KEY.length), await $.store.get(k) === true] as const)));
@@ -294,7 +292,7 @@ export const registerRouter = (on: On, config: RouterConfig, ownedDispatch = fal
   if (router.stepEnabled) {
     on('turn.complete', async ($, e, next) => {
       const recorder = recorderOf($, recording);
-      quietly(() => router.turnComplete(e, engineOf($, recorder.log)));
+      quietly(() => router.turnComplete(e, engineOf($, recorder.log, recorder.effectFile)));
       try { return await next(e); }
       finally { await recorder.flush(); }
     });
@@ -303,7 +301,7 @@ export const registerRouter = (on: On, config: RouterConfig, ownedDispatch = fal
   if (router.stepEnabled) {
     on('turn.step', async function* ($, e, next) {
       const recorder = recorderOf($, recording);
-      try { return yield* router.turnStep(engineOf($, recorder.log), e, next); }
+      try { return yield* router.turnStep(engineOf($, recorder.log, recorder.effectFile), e, next); }
       finally {
         await recorder.flush();
         for (const { path, fields } of recorder.records) {
@@ -331,7 +329,7 @@ export const registerRouter = (on: On, config: RouterConfig, ownedDispatch = fal
     const recorder = recorderOf($, recording);
     // A process that exits right after a turn (a failed `-p` turn) otherwise drops the saves that turn queued; the
     // context is queued here too, in case the host ends the session before that turn's completion runs.
-    await router.saved(engineOf($, recorder.log));
+    await router.saved(engineOf($, recorder.log, recorder.effectFile));
     quietly(() => router.sessionEnd({ log: recorder.log }));
     try { return await next(e); }
     finally { await recorder.finish(); }

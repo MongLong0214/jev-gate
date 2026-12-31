@@ -1,4 +1,5 @@
 import { createServer, type Server } from 'node:http';
+import { effectLedgerPath } from './router-effect-store.js';
 import { readFileSync } from 'node:fs';
 import type { Socket } from 'node:net';
 import { homedir } from 'node:os';
@@ -213,6 +214,7 @@ export const startDashboard = (sources: DashboardSources, port: number, runtime:
         ...['.claude-plugin', '.codex-plugin'].map(kind => join(PLUGIN_ROOT, kind, 'plugin.json'))]
         .map(path => watchDashboardPath(path, false, preferencesChanged)),
       ...(sources.host === 'codex' ? [] : [watchDashboardPath(livenessPath(sources.env), false, () => { changed = true; schedule(); })]),
+      ...(sources.traceDirs ?? []).filter(source => source.host === 'claude').map(source => watchDashboardPath(effectLedgerPath(source.dir), false, () => { changed = true; schedule(); })),
     ];
     // A quiet stream only sends a small heartbeat. A constant number of metadata checks covers OS notifications
     // missed during watcher registration or a busy batch, without loading or rereading an unchanged history.

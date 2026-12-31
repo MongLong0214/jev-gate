@@ -382,7 +382,7 @@ export const claudeDoctor = async (root: string, env: NodeJS.ProcessEnv, cwd: st
   report.group('storage');
   inspect('storage', () => { for (const path of [jobsDir(env), claudeTraceDir(env)]) { const issue = storageIssue(path); say(issue ? 'fail' : 'ok', `storage: ${path}: ${issue ?? 'readable/writable or creatable (not created by doctor)'}`); } });
   report.group('activity');
-  inspect('activity', () => { for (const c of activityChecks({ traces: activityTraces(env), now: Date.now(), installed: packageVersion(root, 'claude'), recording: recordingStatus(env).enabled, keyPresent, codexOwner: codexOwnerFacts(env), liveness: readLiveness(env), effect: readEffectLedger(env) })) say(c.level, c.message, c.action ?? undefined); });
+  inspect('activity', () => { for (const c of activityChecks({ traces: activityTraces(env), now: Date.now(), installed: packageVersion(root, 'claude'), recording: recordingStatus(env).enabled, keyPresent, codexOwner: codexOwnerFacts(env), liveness: readLiveness(env), effect: readEffectLedger(dashboardSources(env).traceDirs?.find(s => s.host === 'claude')?.dir) })) say(c.level, c.message, c.action ?? undefined); });
   const dashboard = await dashboardDiagnostic(env); say(dashboard.level, dashboard.message);
   report.group('version');
   const release = options.checkUpdate ? await checkRelease() : unknownRelease();
