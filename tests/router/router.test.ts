@@ -1974,30 +1974,6 @@ describe('root effort and the prompt cache', () => {
       expect(n.calls.map(c => c.model)).toEqual(['claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5', 'claude-opus-5-5']);
     });
   });
-  // 2026-12-28..31: a turn's last response reached the transcript after the hook returned, so all 105 root decisions priced an unknown lifetime.
-  it.each([
-    { name: 'keeps the lifetime its model showed earlier in the context', first: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }, cache: 'warm', ttl: 3_600_000, reason: 'cost_hold' },
-    { name: 'stays unknown where the model showed none', first: undefined, cache: 'unknown', ttl: null, reason: 'cost_unknown_hold' },
-    // One lifetime is carried only while every response that wrote stated all of its writes at it.
-    { name: 'stays unknown once a response wrote at both lifetimes', first: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }, then: { ephemeral_5m_input_tokens: 500, ephemeral_1h_input_tokens: 500 }, cache: 'unknown', ttl: null, reason: 'cost_unknown_hold' },
-    { name: 'stays unknown once a response stated only part of its writes', first: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 }, then: { ephemeral_1h_input_tokens: 1 }, cache: 'unknown', ttl: null, reason: 'cost_unknown_hold' },
-    { name: 'stays unknown once a response wrote at another lifetime', first: { ephemeral_5m_input_tokens: 0, ephemeral_1h_input_tokens: 1000 }, then: { ephemeral_5m_input_tokens: 1000, ephemeral_1h_input_tokens: 0 }, cache: 'unknown', ttl: null, reason: 'cost_unknown_hold' },
-  ] as Array<{ name: string; first?: Record<string, number>; then?: Record<string, number>; cache: string; ttl: number | null; reason: string }>)('a response that states no cache lifetime $name', async ({ first, then, cache, ttl, reason }) => {
-    let tier = 'deep'; const router = createRouter(configOf(MODEL_ONLY), SWITCHES);
-    const f = fakeEngine({ respond: req => answering({ ...CLEAR, tier: [tier, .99] })(req) });
-    const counts = { input_tokens: 0, output_tokens: 100, cache_read_input_tokens: 99000, cache_creation_input_tokens: 1000 };
-    const turn = async (id: string, usage: Record<string, unknown>) => {
-      router.turnStart({ turnId: id, text: TEXT });
-      await drain(router.turnStep(f.engine, step({ turnId: id, model: 'claude-opus-5-5' }), streamNext<TurnStepEvent>(undefined, usage).next)); router.turnComplete({ turnId: id });
-    };
-    await turn('stated', first ? { ...counts, cache_creation: first } : counts);
-    if (then) await turn('then', { ...counts, cache_creation: then });
-    await turn('unstated', counts);
-    f.clock.ms += 600_000; tier = 'standard';
-    await turn('priced', counts);
-    expect(f.logs.find(l => l.event === 'root' && l.turn === 'priced')).toMatchObject({ proposed_patch: { model: 'claude-sonnet-5-5' }, patch: {}, cost_reason: reason, cache_ttl_ms: ttl,
-      cost: { inputs: { baselineCache: cache }, evidence: { baseline: { ttl_ms: ttl } } } });
-  });
   // 2026-12-22: Opus turns held at xhigh moved to Sonnet after a compaction, recorded low or medium, and all 66 requests went out at xhigh.
   it.each([
     { name: 'keeps the model at the effort the turn was sent at', tier: 'standard', opus: 'high', sonnet: 'low', calls: Array<string>(3).fill('claude-opus-5-5/high'),
@@ -3366,6 +3342,42 @@ describe('root baseline across a resume', () => {
     expect(await turn(resumed, 't1', 'claude-haiku-5-5', 'medium', 40)).toEqual([['claude-haiku-5-5', 'medium'], ['claude-haiku-5-5', 'medium']]);
   });
 
+  // The pin can land between the read that made the step's patch and the one that decides its return: the patch made for
+  // the turn's own model then went out on the pinned one (Opus/low, Haiku/low), and an effort chosen for Opus on a Haiku pin.
+  it.each([
+    ['both pins set between the two reads of a step', { mainModel: true, mainEffort: true }, false],
+    ['a pin read that fails', {}, true],
+    ['a model pin alone', { mainModel: true }, false],
+  ] as const)('sends a drifted turn as the host sends it from the step that sees %s', async (_, late, fails) => {
+    for (const counts of [[40, 42, 44], [40, 5, 7]]) {
+      const { router, f } = processOf(DRIFTED(), answering({ ...CLEAR, tier: ['fast', 0.99], effort: ['low', 0.99] }));
+      let armed = false, reads = 0;
+      const base = f.engine.pins;
+      f.engine.pins = async scope => {
+        if (!armed || scope !== 'root' || ++reads === 1) return base(scope);
+        if (fails) throw new Error('pins unreadable');
+        return { ...await base(scope), ...late };
+      };
+      router.turnStart({ turnId: 't1', text: TEXT });
+      const n = streamNext<TurnStepEvent>(undefined, COUNTS);
+      const at = (index: number) => drain(router.turnStep(f.engine, { turnId: 't1', index, model: 'claude-haiku-5-5', effort: 'medium', messageCount: counts[index]! }, n.next));
+      await at(0); armed = true; await at(1); await at(2);
+      expect(n.calls.map(c => [c.model, c.effort]), String(counts)).toEqual([['claude-opus-5-5', 'low'], ['claude-haiku-5-5', 'medium'], ['claude-haiku-5-5', 'medium']]);
+      expect(f.logs.filter(l => l.event === 'root_stop' && l.reason === 'model_pinned'), String(counts)).toHaveLength(1);
+    }
+  });
+  it('does not leave an effort chosen for the native model on a model pinned after the first request', async () => {
+    const store = new Map<string, unknown>([['session', { native: { model: 'claude-opus-5-5', effort: 'high' }, routed: { model: 'claude-haiku-5-5', effort: 'medium' }, drift: null, origin: 'turn.step' }]]);
+    const { router, f } = processOf(store, KEEP);
+    router.turnStart({ turnId: 't1', text: TEXT });
+    const n = streamNext<TurnStepEvent>(undefined, COUNTS);
+    const at = (index: number) => drain(router.turnStep(f.engine, { turnId: 't1', index, model: 'claude-haiku-5-5', effort: 'medium', messageCount: 40 + 2 * index }, n.next));
+    await at(0);
+    expect(n.calls[0]).toMatchObject({ model: 'claude-opus-5-5', effort: 'xhigh' });
+    f.pins.mainModel = true;
+    await at(1); await at(2);
+    expect(n.calls.slice(1).map(c => [c.model, c.effort])).toEqual([['claude-haiku-5-5', 'medium'], ['claude-haiku-5-5', 'medium']]);
+  });
   // A pin in force as the turn opens is the turn's own pair on that dimension: it does not stop the other one's return.
   it('still returns the model of a drifted turn whose effort was pinned before it opened', async () => {
     const { router, f } = processOf(DRIFTED(), FAIL, { effort: 'high' });

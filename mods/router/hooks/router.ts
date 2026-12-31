@@ -193,18 +193,6 @@ const cacheSeen = (requested: string, observed: string | null, usage: unknown, e
   return { model, epoch, at, ttlMs: observedTtl(u), ttlBoundsMs: CLAUDE_TTL_BOUNDS, input: u.input, read: u.read, write: u.write, output: u.output };
 };
 
-/**
- * The host flushes a turn's last response to its transcript after the hook returns, so that response states no cache
- * lifetime (119 of 631 root requests, 2026-12-28 to 12-31) and, being the newest, left every next turn's switch priced on
- * an unknown one (105 of 105 root decisions). The host sets one lifetime for a conversation's writes (all 624 observed
- * were 1 hour), so such a response keeps the one lifetime this model's earlier responses in the same context wrote at.
- */
-const keepTtl = (v: CacheObservation, ttlMs: number | undefined): CacheObservation =>
-  v.ttlMs === null && v.read !== null && ttlMs !== undefined ? { ...v, ttlMs } : v;
-/** The one lifetime a response wrote all its cache tokens at; null when it wrote at both, stated only part, or wrote none. */
-const wholeTtl = (u: ReturnType<typeof normalizeUsage>): number | null =>
-  u.write === null || u.write5m === null || u.write1h === null || u.write5m + u.write1h !== u.write || u.write === 0 ? null : u.write5m === u.write ? 300_000 : u.write1h === u.write ? 3_600_000 : null;
-
 /** The four counts a response reports, and nothing else of it. Per step; overlapping totals are #45's to normalize. */
 const COUNTS = ['input_tokens', 'output_tokens', 'cache_read_input_tokens', 'cache_creation_input_tokens'] as const;
 const countsOf = (usage: unknown): Record<string, number> | null => {
@@ -527,18 +515,6 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
   /** Turns a host task notification started; never a person's request. */
   const notices = bounded<string, true>(MAX_TURNS);
   /** The last root request that got a response: when, on which model, and at which effort. */
-  /** The one lifetime a model's responses wrote at in an epoch; null once one of them wrote at both or stated only part. */
-  const wroteAt = new Map<string, number | null>();
-  /**
-   * A response's cache observation with the lifetime its model's cache is kept at. A response that states no lifetime
-   * says nothing of it and takes the carried one. Any other that wrote keeps the carrying only by stating every write
-   * token at that one lifetime: one that wrote at both, or states part of what it wrote, ends it for this context.
-   */
-  const carryTtl = (v: CacheObservation, usage: unknown): CacheObservation => {
-    const u = normalizeUsage('claude', usage), key = `${v.epoch}:${v.model}`, before = wroteAt.get(key);
-    if ((u.write5m !== null || u.write1h !== null) && u.write !== 0 && before !== null) { const ttl = wholeTtl(u); wroteAt.set(key, ttl !== null && (before === undefined || before === ttl) ? ttl : null); }
-    return keepTtl(v, wroteAt.get(key) ?? undefined);
-  };
   let lastRoot: { at: number; model: string; effort: SymbolicEffort | null; cache: RoutingCache } | null = null;
   /** The effort the last root turn arrived with, before any patch; null before the session's first turn. */
   const rootCaches = new ModelCache();
@@ -937,10 +913,13 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     const [available, aliases] = await Promise.all([within(engine.availableModels().catch(() => []), signal), within(aliasesOf(engine), signal)]);
     return claudeModelCurrent(model) && claudeModelAllowed(model, available, aliases);
   };
-  /** Whether a pin set since the turn opened holds what the host sends on this step, so that the turn's own pair is not put back over it. */
-  const pinHolds = async (engine: RouterEngine, t: TurnRouting, e: TurnStepEvent, signal: AbortSignal): Promise<boolean> => {
+  /**
+   * The pin, if any, set since a drifted turn opened on a dimension where the host now sends something else than the
+   * turn's own pair. The step is then the person's choice as sent: nothing of the turn is put on it or back over it.
+   */
+  const pinHolds = async (engine: RouterEngine, t: TurnRouting, e: TurnStepEvent, signal: AbortSignal): Promise<'model_pinned' | 'effort_pinned' | null> => {
     const pins = await within(pinsOf(engine, 'root', signal), signal);
-    return pins.mainModel && !t.openPins.model && e.model !== t.baseline.model || pins.mainEffort && !t.openPins.effort && e.effort !== t.baseline.effort;
+    return pins.mainModel && !t.openPins.model && e.model !== t.baseline.model ? 'model_pinned' : pins.mainEffort && !t.openPins.effort && e.effort !== t.baseline.effort ? 'effort_pinned' : null;
   };
   /** A drifted turn runs on the session's own pair wherever the Router leaves it, routed or not, while that pair may be sent. */
   const restoreNative = (e: TurnStepEvent, patch: RoutingPatch | null, allowed: boolean): RoutingPatch | null => {
@@ -1363,7 +1342,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     let continued = 0;
     if (agentId) { const c = loopOf(agentId); if (c) { c.controller.abort(); c.controller = new AbortController(); delete c.cache; delete c.cacheUnseen; delete c.step; delete c.cacheEffort; c.cachePreserved = false; } }
     else {
-      cacheEpoch++; rootCaches.clear(); wroteAt.clear(); rootCache = null; lastRoot = null;
+      cacheEpoch++; rootCaches.clear(); rootCache = null; lastRoot = null;
       // No cache is warm for any model after a reset, so the warm-effort floor no longer applies and an assessed turn
       // goes on with its effort; its model switch does not (atSentEffort).
       // A part a pin already stopped is no continuation: a turn left with none is native, as without a selection.
@@ -1420,7 +1399,9 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       failed = true;
     }
     const drift = e.agentId === undefined && rootEnabled ? turns.get(e.turnId) : undefined;
-    const restorable = !!drift && drift.baselineSource !== 'turn.step' && await Promise.all([nativeAllowed(engine, drift.baseline.model, wait.signal), pinHolds(engine, drift, e, wait.signal)]).then(([allowed, held]) => allowed && !held).catch(() => false);
+    const drifted = drift && drift.baselineSource !== 'turn.step' ? drift : undefined;
+    const [nativeOk, pinned] = drifted ? await Promise.all([nativeAllowed(engine, drifted.baseline.model, wait.signal), pinHolds(engine, drifted, e, wait.signal)]).catch(() => [false, null] as const) : [false, null] as const;
+    const restorable = nativeOk && pinned === null;
     if (wait.expired.aborted || engine.now() >= deadline) {
       abandon(engine, e, false);
       prepared = null;
@@ -1436,6 +1417,12 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
     // a session that ended or a turn retired or stopped while the step was prepared gives it no patch.
     let patch = prepared?.patch ?? null;
     if (prepared?.turn && (own.aborted || prepared.turn.stopped || turns.get(e.turnId) !== prepared.turn)) patch = null;
+    // A pin set since a drifted turn opened: this step and the rest of the turn go out as the host sends them. A patch
+    // made for the turn's own model is not left on the pinned one, where its effort may not be one that model takes.
+    if (drifted && pinned !== null) {
+      patch = null;
+      if (!drifted.stopped) { drifted.stopped = true; log(engine, { event: 'root_stop', turn: e.turnId, index: e.index, reason: pinned }); }
+    }
     if (e.agentId === undefined && rootEnabled) patch = restoreNative(e, patch, restorable);
     if (e.agentId === undefined && rootEnabled && patch === null) unrouted(engine, e, failed);
     if (prepared?.child && (own.aborted || prepared.child.stopped)) {
@@ -1528,7 +1515,7 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
       const seq = ++rootSeq;
       // A response without usage tells nothing new: the model's earlier observation still bounds its cache, which that
       // request could only have refreshed. Without one, its cache is unknown rather than cold.
-      if (seen === null ? !rootCaches.get(cacheId(asked), String(cacheEpoch)) : !answeredBy(asked, seen)) rootCaches.observe({ ...carryTtl(cacheSeen(asked, seen, accounted?.usage, String(cacheEpoch), startedAt), accounted?.usage), seq });
+      if (seen === null ? !rootCaches.get(cacheId(asked), String(cacheEpoch)) : !answeredBy(asked, seen)) rootCaches.observe({ ...cacheSeen(asked, seen, accounted?.usage, String(cacheEpoch), startedAt), seq });
       // Only a response the asked model gave wrote the cache a later turn on that model reads.
       if (seen !== null && answeredBy(asked, seen)) {
         const id = cacheId(asked);
@@ -1543,10 +1530,9 @@ export const createRouter = (config: RouterConfig, rootSwitches?: readonly RootS
           log(engine, { event: 'effort_cache', scope: 'root', turn: e.turnId, index: e.index, model: id, hit, floor_restored: hit === false, ttl_known: previous.ttlMs !== null, miss_cause: 'unknown' });
         }
         const counts = countsOf(accounted?.usage);
-        const kept = carryTtl(cacheSeen(asked, seen, accounted?.usage, String(cacheEpoch), startedAt), accounted?.usage);
-        rootCaches.observe({ ...kept, effort: isSymbolicEffort(sent) ? sent : null, seq });
+        rootCaches.observe({ ...cacheSeen(asked, seen, accounted?.usage, String(cacheEpoch), startedAt), effort: isSymbolicEffort(sent) ? sent : null, seq });
         lastRoot = { at: engine.now(), model: asked, effort: isSymbolicEffort(sent) ? sent : null,
-          cache: { model: asked, ageMs: 0, epoch: String(cacheEpoch), ttlMs: kept.ttlMs, output: normalizeUsage('claude', accounted?.usage).output, input: counts?.['input_tokens'] ?? null, read: counts?.['cache_read_input_tokens'] ?? null, write: counts?.['cache_creation_input_tokens'] ?? null } };
+          cache: { model: asked, ageMs: 0, epoch: String(cacheEpoch), ttlMs: observedTtl(normalizeUsage('claude', accounted?.usage)), output: normalizeUsage('claude', accounted?.usage).output, input: counts?.['input_tokens'] ?? null, read: counts?.['cache_read_input_tokens'] ?? null, write: counts?.['cache_creation_input_tokens'] ?? null } };
       }
       // ponytail: one store write per root response; save at turn end if store writes ever show in step latency.
       rootCache = e.messageCount !== undefined ? { messages: e.messageCount, seen: rootCaches.list(String(cacheEpoch)) } : null;
